@@ -74,32 +74,50 @@ kernel, such as 32-bit Raspberry Pi OS on a Pi 4 or 5, reports `aarch64` too,
 but its DAW cannot load the plugins Luthier would install. The install script
 refuses such a system; the packages and the tarball do not know to.
 
+### Two packages
+
+Every release has two: `luthier`, the desktop app, which brings the command
+line with it, and `luthier-cli`, the command line alone, for a machine with no
+desktop or a user who wants none. Either way the command is `luthier`; the
+window is `luthier-gui`, listed in the menu as Luthier. The install script and
+the tarball are the command line alone.
+
 ### Debian and Ubuntu
 
+The desktop app, which needs the command line's package beside it:
+
 ```console
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-cli-$(uname -m)-linux.deb
 curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.deb
-sudo apt install ./luthier-$(uname -m)-linux.deb
+sudo apt install ./luthier-cli-$(uname -m)-linux.deb ./luthier-$(uname -m)-linux.deb
 ```
 
-Opening the downloaded file in your software centre works too.
-`sudo apt remove luthier` removes it.
+The command line alone is the first of the two. `sudo apt remove luthier`
+removes the desktop app and keeps the command line; `sudo apt remove
+luthier-cli` removes both.
 
 ### Fedora and openSUSE
 
 ```console
-sudo dnf install https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.rpm
+sudo dnf install \
+  https://github.com/savashn/luthier/releases/latest/download/luthier-cli-$(uname -m)-linux.rpm \
+  https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.rpm
 ```
+
+Leave out the second line for the command line alone.
 
 On openSUSE, download it and install it with zypper. The package is not
 signed with a key, so zypper has to be told to accept that; what proves where
 it came from is the [attestation](#checking-a-download):
 
 ```console
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-cli-$(uname -m)-linux.rpm
 curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.rpm
-sudo zypper install --allow-unsigned-rpm ./luthier-$(uname -m)-linux.rpm
+sudo zypper install --allow-unsigned-rpm ./luthier-cli-$(uname -m)-linux.rpm ./luthier-$(uname -m)-linux.rpm
 ```
 
-`sudo dnf remove luthier` or `sudo zypper remove luthier` removes it.
+`sudo dnf remove luthier` or `sudo zypper remove luthier` removes the desktop
+app; `luthier-cli` in its place removes both.
 
 ### Install script
 

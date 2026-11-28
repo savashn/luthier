@@ -6,12 +6,13 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 595 tests (19 the GUI's), fully offline
+cargo test --workspace                     # 601 tests (23 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
 cargo deny check                           # advisories, licences, sources (deny.toml)
-nix build .#luthier -L                     # the flake; runs the suite in the sandbox
+nix build .#luthier-cli -L                 # the flake; runs the suite in the sandbox
+nix build .#luthier -L                     # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
 ```
 
@@ -643,10 +644,15 @@ the workspace version through `packaging/version.sh` (the Nix package reads
 `luthier upgrade --self` (`selfupdate.rs`) reads the latest release from
 GitHub's API and checks each download against the SHA-256 GitHub publishes for
 the asset. Every release already out reads the next one that way, so the asset
-names `luthier-<arch>-linux.{tar.gz,deb,rpm}` and the tarball's layout (one
-top directory holding `luthier`, `luthier.1` and `completions/`) are a
-contract with past releases: change them and those can no longer update, and
-so is `luthier --version` printing exactly `luthier <version>`, which the
+names `luthier-cli-<arch>-linux.{tar.gz,deb,rpm}` and `luthier-<arch>-linux.{deb,rpm}`
+and the tarball's layout (one top directory holding `luthier`, `luthier.1` and
+`completions/`) are a contract with past releases: change them and those can
+no longer update. 0.9 broke it once, on purpose, renaming the command line's
+package from `luthier` to `luthier-cli` so `luthier` could be the desktop app;
+0.8 and earlier cannot update past it. A packaged command line is updated
+together with the desktop app when its package is installed too, in one run of
+the package manager (`SelfUpdatePlan::also`): the app depends on exactly the
+same version, and updating one alone would have apt remove the other. So is `luthier --version` printing exactly `luthier <version>`, which the
 update checks before it replaces anything. A packaged install runs
 `INSTALL_AS_ROOT` through sudo: root copies the download into its own
 directory and checks the SHA-256 again before the package manager reads it,

@@ -4235,7 +4235,7 @@ impl PublishedRelease {
     encoder.write_all(&builder.into_inner().unwrap()).unwrap();
     let bytes = encoder.finish().unwrap();
 
-    let name = format!("luthier-{ARCH}-linux.tar.gz");
+    let name = format!("luthier-cli-{ARCH}-linux.tar.gz");
     let tarball = dir.path().join(&name);
     std::fs::write(&tarball, &bytes).unwrap();
     let digest = match digest {

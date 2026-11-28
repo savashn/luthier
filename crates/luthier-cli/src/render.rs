@@ -1105,7 +1105,9 @@ impl Reporter {
         println!(
           "Then, as root{through}, copies it where only root can write, checks it again, and runs:"
         );
-        println!("  {}", package.manager_line(&asset.name));
+        let mut names = vec![asset.name.as_str()];
+        names.extend(plan.also.iter().map(|app| app.name.as_str()));
+        println!("  {}", package.manager_line(&names.join(" ")));
       }
     }
   }

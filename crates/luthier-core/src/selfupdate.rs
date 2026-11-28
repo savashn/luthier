@@ -146,7 +146,7 @@ impl Installation {
   /// Works out how `binary`, the running executable, was installed: from
   /// where it is, and whether dpkg or rpm lists it as one of their files.
   pub fn of(binary: &Path) -> Self {
-    let deb_listed = std::fs::read_to_string("/var/lib/dpkg/info/luthier.list")
+    let deb_listed = std::fs::read_to_string("/var/lib/dpkg/info/luthier-cli.list")
       .is_ok_and(|list| list.lines().any(|line| Path::new(line) == binary));
     // Only a binary under /usr can be the .rpm's; asking rpm costs a process.
     // By name: a distribution's own package of it is not ours to replace.
@@ -157,7 +157,7 @@ impl Installation {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|output| {
-          output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "luthier"
+          output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "luthier-cli"
         });
     classify(binary, deb_listed, rpm_owned)
   }
@@ -221,6 +221,10 @@ pub struct Host {
   pub has_dnf: bool,
   /// Whether `sudo` is on PATH, which a package install needs unless root.
   pub has_sudo: bool,
+  /// Whether the desktop app's package, `luthier`, is installed beside the
+  /// command line's. It depends on exactly the same version, so it moves
+  /// with it: updating one alone would have apt or dnf remove the other.
+  pub desktop_app: bool,
 }
 
 impl Host {
@@ -230,6 +234,14 @@ impl Host {
       is_root: rustix::process::geteuid().is_root(),
       has_dnf: on_path("dnf"),
       has_sudo: on_path("sudo"),
+      desktop_app: std::path::Path::new("/var/lib/dpkg/info/luthier.list").is_file()
+        || (on_path("rpm")
+          && std::process::Command::new("rpm")
+            .args(["-q", "luthier"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())),
     }
   }
 }
@@ -284,6 +296,10 @@ pub struct SelfUpdatePlan {
   pub replaces: Vec<Replacement>,
   /// For a packaged binary, how the download is installed.
   pub package: Option<PackageInstall>,
+  /// The desktop app's package, installed in the same command, when it is
+  /// installed beside a packaged command line.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub also: Vec<Asset>,
 }
 
 impl SelfUpdatePlan {
@@ -308,6 +324,7 @@ pub fn plan(
     asset: None,
     replaces: Vec::new(),
     package: None,
+    also: Vec::new(),
   };
   if plan.is_current() {
     return Ok(plan);
@@ -326,9 +343,9 @@ pub fn plan(
         },
       ));
     }
-    Installation::Standalone { .. } => format!("luthier-{}-linux.tar.gz", host.arch),
-    Installation::Deb => format!("luthier-{}-linux.deb", host.arch),
-    Installation::Rpm => format!("luthier-{}-linux.rpm", host.arch),
+    Installation::Standalone { .. } => format!("luthier-cli-{}-linux.tar.gz", host.arch),
+    Installation::Deb => format!("luthier-cli-{}-linux.deb", host.arch),
+    Installation::Rpm => format!("luthier-cli-{}-linux.rpm", host.arch),
   };
   let asset = release
     .assets
@@ -387,6 +404,30 @@ pub fn plan(
       program: "sudo".into(),
       reason: "it is not on PATH".into(),
     }));
+  }
+  if host.desktop_app {
+    let extension = match &plan.installation {
+      Installation::Deb => Some("deb"),
+      Installation::Rpm => Some("rpm"),
+      _ => None,
+    };
+    if let Some(extension) = extension {
+      let name = format!("luthier-{}-linux.{extension}", host.arch);
+      let app = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == name)
+        .ok_or_else(|| {
+          Error::SelfUpdate(SelfUpdateError::NoAsset {
+            name: name.clone(),
+            version: release.version.to_string(),
+          })
+        })?;
+      if app.sha256.is_none() {
+        return Err(Error::SelfUpdate(SelfUpdateError::NoDigest { name }));
+      }
+      plan.also.push(app.clone());
+    }
   }
   plan.asset = Some(asset.clone());
   Ok(plan)
@@ -453,7 +494,21 @@ pub async fn apply(
     .await?;
 
   if let Some(package) = &plan.package {
-    return install_package(package, &fetched.path, sha256, &asset.name);
+    // The desktop app's package too, verified the same way, so one
+    // command moves both and neither is left depending on the other's
+    // old version.
+    let mut files = vec![(fetched.path.clone(), *sha256, asset.name.clone())];
+    for app in &plan.also {
+      let digest = app
+        .sha256
+        .as_ref()
+        .expect("a plan only holds an asset with a digest");
+      let got = downloader
+        .fetch(&app.url, digest, Some(app.size), progress)
+        .await?;
+      files.push((got.path, *digest, app.name.clone()));
+    }
+    return install_package(package, &files);
   }
 
   let unpacked = work_dir.join("unpacked");
@@ -636,36 +691,48 @@ fn check_runs(binary: &Path, expected: &Version, timeout: Duration) -> Result<()
 /// against its SHA-256 again there, and installs that copy. The download sat
 /// in a directory this user can write to, and root is about to trust it.
 ///
-/// Arguments: the download, its SHA-256, the package's file name (apt and
-/// dnf go by the extension), then the package manager's command. The
+/// Arguments: how many packages, then for each its download, its SHA-256
+/// and its file name (apt and dnf go by the extension; a plain name, never
+/// a path), then the package manager's command. All of them go to one run
+/// of it, so packages that depend on each other's version move together. The
 /// directory is readable by all so apt's unprivileged `_apt` user can read
 /// the package, as it prefers to. A copy that fails the check exits with
 /// [`CHANGED_BEFORE_INSTALL`]; the signal traps make an interrupted run
 /// still remove the directory, which dash's EXIT trap alone would not.
 const INSTALL_AS_ROOT: &str = r#"set -eu
-download=$1 sha256=$2 name=$3
-shift 3
+count=$1
+shift
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 chmod 755 "$dir"
-cp -- "$download" "$dir/$name"
-printf '%s  %s\n' "$sha256" "$dir/$name" | sha256sum --check --quiet --strict - || exit 87
-"$@" "$dir/$name"
+names=
+i=0
+while [ "$i" -lt "$count" ]; do
+  download=$1 sha256=$2 name=$3
+  shift 3
+  case "$name" in */* | "" | .*) exit 2 ;; esac
+  cp -- "$download" "$dir/$name"
+  printf '%s  %s\n' "$sha256" "$dir/$name" | sha256sum --check --quiet --strict - || exit 87
+  names="$names $name"
+  i=$((i + 1))
+done
+for name in $names; do
+  set -- "$@" "$dir/$name"
+done
+"$@"
 "#;
 
 /// The status [`INSTALL_AS_ROOT`] exits with when the copy root made is not
 /// what was verified. None of sudo, apt-get, dnf or zypper uses it.
 const CHANGED_BEFORE_INSTALL: i32 = 87;
 
-fn install_package(
-  package: &PackageInstall,
-  download: &Path,
-  sha256: &Sha256Hash,
-  name: &str,
-) -> Result<()> {
+/// Each file: where it was downloaded, its SHA-256, and its published name.
+type PackageFile = (PathBuf, Sha256Hash, String);
+
+fn install_package(package: &PackageInstall, files: &[PackageFile]) -> Result<()> {
   let program = if package.sudo { "sudo" } else { "/bin/sh" };
   let mut command = std::process::Command::new(program);
   if package.sudo {
@@ -675,9 +742,11 @@ fn install_package(
     .arg("-c")
     .arg(INSTALL_AS_ROOT)
     .arg("luthier-update")
-    .arg(download)
-    .arg(sha256.to_string())
-    .arg(name)
+    .arg(files.len().to_string());
+  for (download, sha256, name) in files {
+    command.arg(download).arg(sha256.to_string()).arg(name);
+  }
+  command
     .args(&package.manager)
     // The package manager reports its own progress, on stderr: stdout is
     // the one document `--json` promises. sudo asks for the password on
@@ -692,10 +761,19 @@ fn install_package(
   match status.code() {
     _ if status.success() => Ok(()),
     Some(CHANGED_BEFORE_INSTALL) => Err(Error::SelfUpdate(SelfUpdateError::ChangedBeforeInstall {
-      path: download.to_path_buf(),
+      path: files
+        .first()
+        .map(|(path, _, _)| path.clone())
+        .unwrap_or_default(),
     })),
     code => Err(Error::SelfUpdate(SelfUpdateError::CommandFailed {
-      command: package.command_line(name),
+      command: package.command_line(
+        &files
+          .iter()
+          .map(|(_, _, name)| name.as_str())
+          .collect::<Vec<_>>()
+          .join(" "),
+      ),
       code,
     })),
   }
@@ -711,15 +789,21 @@ mod tests {
     let digest = digest.map_or(String::new(), |d| format!(r#", "digest": "{d}""#));
     format!(
       r#"{{ "tag_name": "{tag}", "assets": [
-        {{ "name": "luthier-x86_64-linux.tar.gz",
-           "browser_download_url": "https://example.invalid/luthier-x86_64-linux.tar.gz",
+        {{ "name": "luthier-cli-x86_64-linux.tar.gz",
+           "browser_download_url": "https://example.invalid/luthier-cli-x86_64-linux.tar.gz",
            "size": 10{digest} }},
+        {{ "name": "luthier-cli-x86_64-linux.deb",
+           "browser_download_url": "https://example.invalid/luthier-cli-x86_64-linux.deb",
+           "size": 20{digest} }},
+        {{ "name": "luthier-cli-x86_64-linux.rpm",
+           "browser_download_url": "https://example.invalid/luthier-cli-x86_64-linux.rpm",
+           "size": 30{digest} }},
         {{ "name": "luthier-x86_64-linux.deb",
            "browser_download_url": "https://example.invalid/luthier-x86_64-linux.deb",
-           "size": 20{digest} }},
+           "size": 40{digest} }},
         {{ "name": "luthier-x86_64-linux.rpm",
            "browser_download_url": "https://example.invalid/luthier-x86_64-linux.rpm",
-           "size": 30{digest} }}
+           "size": 50{digest} }}
       ] }}"#
     )
     .into_bytes()
@@ -735,6 +819,7 @@ mod tests {
       is_root,
       has_dnf,
       has_sudo: true,
+      desktop_app: false,
     }
   }
 
@@ -750,7 +835,7 @@ mod tests {
   fn a_release_is_read_with_its_version_and_digests() {
     let release = release("v0.5.0");
     assert_eq!(release.version, v("0.5.0"));
-    assert_eq!(release.assets.len(), 3);
+    assert_eq!(release.assets.len(), 5);
     assert_eq!(
       release.assets[0].sha256.as_ref().unwrap().to_string(),
       DIGEST
@@ -865,16 +950,111 @@ mod tests {
   }
 
   #[test]
+  fn the_desktop_app_moves_with_a_packaged_command_line() {
+    let release = release("v0.9.0");
+    let current = v("0.8.0");
+    let with_app = Host {
+      desktop_app: true,
+      ..host(true, true)
+    };
+
+    let deb = plan(&release, &current, Installation::Deb, &with_app).unwrap();
+    assert_eq!(
+      deb.asset.as_ref().unwrap().name,
+      "luthier-cli-x86_64-linux.deb"
+    );
+    let also: Vec<&str> = deb.also.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(also, ["luthier-x86_64-linux.deb"]);
+
+    let rpm = plan(&release, &current, Installation::Rpm, &with_app).unwrap();
+    let also: Vec<&str> = rpm.also.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(also, ["luthier-x86_64-linux.rpm"]);
+
+    // Without the app, or for a standalone binary, nothing else moves.
+    let alone = plan(&release, &current, Installation::Deb, &host(true, true)).unwrap();
+    assert!(alone.also.is_empty());
+  }
+
+  #[test]
+  fn every_package_is_checked_and_installed_in_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("cli");
+    let app = dir.path().join("app");
+    std::fs::write(&cli, b"cli").unwrap();
+    std::fs::write(&app, b"app").unwrap();
+    let listed = dir.path().join("listed");
+    // The "package manager" records every file it was handed, by name.
+    let manager = PackageInstall {
+      sudo: false,
+      manager: vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!(
+          "for f in \"$@\"; do basename \"$f\"; done > {}",
+          listed.display()
+        ),
+        "manager".into(),
+      ],
+    };
+    install_package(
+      &manager,
+      &[
+        (
+          cli.clone(),
+          fsutil::hash_file(&cli).unwrap(),
+          "luthier-cli-x86_64-linux.deb".into(),
+        ),
+        (
+          app.clone(),
+          fsutil::hash_file(&app).unwrap(),
+          "luthier-x86_64-linux.deb".into(),
+        ),
+      ],
+    )
+    .unwrap();
+    assert_eq!(
+      std::fs::read_to_string(&listed).unwrap(),
+      "luthier-cli-x86_64-linux.deb\nluthier-x86_64-linux.deb\n"
+    );
+
+    // One that fails its check stops the run before the manager is asked.
+    std::fs::remove_file(&listed).unwrap();
+    let err = install_package(
+      &manager,
+      &[
+        (
+          cli.clone(),
+          fsutil::hash_file(&cli).unwrap(),
+          "luthier-cli-x86_64-linux.deb".into(),
+        ),
+        (
+          app.clone(),
+          fsutil::hash_file(&cli).unwrap(),
+          "luthier-x86_64-linux.deb".into(),
+        ),
+      ],
+    )
+    .unwrap_err();
+    assert!(
+      matches!(
+        err,
+        Error::SelfUpdate(SelfUpdateError::ChangedBeforeInstall { .. })
+      ),
+      "{err}"
+    );
+    assert!(!listed.exists());
+  }
+  #[test]
   fn a_package_goes_to_its_package_manager_through_sudo_unless_root() {
     let release = release("v0.5.0");
     let current = v("0.4.0");
 
     let deb = plan(&release, &current, Installation::Deb, &host(false, false)).unwrap();
     let name = deb.asset.as_ref().unwrap().name.clone();
-    assert_eq!(name, "luthier-x86_64-linux.deb");
+    assert_eq!(name, "luthier-cli-x86_64-linux.deb");
     assert_eq!(
       deb.package.unwrap().command_line(&name),
-      "sudo apt-get install -y luthier-x86_64-linux.deb"
+      "sudo apt-get install -y luthier-cli-x86_64-linux.deb"
     );
 
     let rpm = plan(&release, &current, Installation::Rpm, &host(true, true)).unwrap();
@@ -922,7 +1102,7 @@ mod tests {
       &host(false, false),
     )
     .unwrap();
-    assert_eq!(plan.asset.unwrap().name, "luthier-x86_64-linux.tar.gz");
+    assert_eq!(plan.asset.unwrap().name, "luthier-cli-x86_64-linux.tar.gz");
     let paths: Vec<_> = plan.replaces.iter().map(|r| r.path.clone()).collect();
     assert_eq!(paths, [binary, man]);
     assert!(plan.package.is_none());
@@ -1023,9 +1203,11 @@ mod tests {
 
     install_package(
       &copying_manager(&out),
-      &download,
-      &sha256,
-      "luthier-x86_64-linux.deb",
+      &[(
+        download.clone(),
+        sha256,
+        "luthier-cli-x86_64-linux.deb".into(),
+      )],
     )
     .unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), b"package bytes");
@@ -1034,7 +1216,7 @@ mod tests {
     let given =
       PathBuf::from(std::fs::read_to_string(dir.path().join("installed.deb.from")).unwrap());
     assert_ne!(given, download);
-    assert_eq!(given.file_name().unwrap(), "luthier-x86_64-linux.deb");
+    assert_eq!(given.file_name().unwrap(), "luthier-cli-x86_64-linux.deb");
     assert!(!given.parent().unwrap().exists());
 
     // Changed after it was verified: the copy fails the second check and
@@ -1043,9 +1225,11 @@ mod tests {
     std::fs::remove_file(&out).unwrap();
     let err = install_package(
       &copying_manager(&out),
-      &download,
-      &sha256,
-      "luthier-x86_64-linux.deb",
+      &[(
+        download.clone(),
+        sha256,
+        "luthier-cli-x86_64-linux.deb".into(),
+      )],
     )
     .unwrap_err();
     assert!(
@@ -1069,7 +1253,7 @@ mod tests {
       sudo: false,
       manager: vec!["/bin/sh".into(), "-c".into(), "exit 100".into()],
     };
-    let err = install_package(&refusing, &download, &sha256, "x.deb").unwrap_err();
+    let err = install_package(&refusing, &[(download, sha256, "x.deb".into())]).unwrap_err();
     assert!(
       matches!(
         err,

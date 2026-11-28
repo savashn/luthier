@@ -1,0 +1,70 @@
+# The .deb and .rpm of `luthier`, the desktop app, that a release attaches
+# for each architecture beside luthier-cli's. It holds the window and its
+# menu entry; the command line comes from luthier-cli, at exactly the same
+# version, so the two never read the state of a different release.
+#
+# Unlike the command line, the window is built against glibc and opens the
+# display libraries at run time (winit, softbuffer, fontconfig), which no
+# packager can see in the binary; they are listed here by hand. Wayland or
+# X11 is enough, so X11's are only recommended.
+name: luthier
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+section: sound
+priority: optional
+maintainer: savashn <savashn@proton.me>
+description: |
+  Desktop app for Luthier, the package manager for Linux audio software.
+  Search, filter, install and remove CLAP, VST3 and LV2 plugins and sample
+  libraries, from the keyboard or the mouse. The command line, luthier, comes
+  with it.
+homepage: https://github.com/savashn/luthier
+license: GPL-3.0-or-later
+
+overrides:
+  deb:
+    depends:
+      - luthier-cli (= ${VERSION})
+      - libfontconfig1
+      - libxkbcommon0
+      - libwayland-client0
+    recommends:
+      - libx11-6
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      - libxkbcommon-x11-0
+  rpm:
+    depends:
+      - luthier-cli = ${VERSION}
+      - fontconfig
+      - libxkbcommon
+      - libwayland-client
+    recommends:
+      - libX11
+      - libXcursor
+      - libXi
+      - libXrandr
+      - libxkbcommon-x11
+
+contents:
+  - src: stage-gui/luthier-gui
+    dst: /usr/bin/luthier-gui
+    file_info:
+      mode: 0755
+  - src: packaging/io.github.savashn.Luthier.desktop
+    dst: /usr/share/applications/io.github.savashn.Luthier.desktop
+  - src: packaging/io.github.savashn.Luthier.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.savashn.Luthier.svg
+
+  - src: stage-gui/LICENSE
+    dst: /usr/share/doc/luthier/copyright
+    packager: deb
+  - src: stage-gui/LICENSE
+    dst: /usr/share/licenses/luthier/LICENSE
+    type: license
+    packager: rpm
+  - dst: /usr/share/licenses/luthier
+    type: dir
+    packager: rpm
