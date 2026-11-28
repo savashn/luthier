@@ -87,9 +87,10 @@ jobs:
 
       # A tag builds nothing the suite has not just passed on, on this
       # architecture. Run on the host target: what is being checked is the
-      # code, not the libc.
+      # code, not the libc. A release ships the CLI; the GUI is tested in
+      # ci.yml.
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude luthier-gui --locked
 
       - name: Build
         run: cargo build --release --locked --target "$TARGET" -p luthier-cli

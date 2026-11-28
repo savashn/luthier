@@ -41,7 +41,25 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.luthier ];
-          env.AWS_LC_SYS_USE_SYSTEM = "1";
+          env = {
+            AWS_LC_SYS_USE_SYSTEM = "1";
+            # `cargo run -p luthier-gui`: winit, softbuffer and Slint's text
+            # layout open these at run time rather than linking them, and
+            # NixOS has no /usr/lib to find them in.
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
+              with pkgs;
+              [
+                wayland
+                libxkbcommon
+                fontconfig
+                libx11
+                libxcursor
+                libxi
+                libxrandr
+                libxcb
+              ]
+            );
+          };
           packages = with pkgs; [
             clippy
             rustfmt

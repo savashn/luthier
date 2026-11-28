@@ -1,0 +1,34 @@
+[package]
+name = "luthier-gui"
+description = "Prototype desktop front end for Luthier, on luthier-core's api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Slint is GPL-3.0-only (or under its own licences), so the GUI binary is
+# GPL-3.0; the library crates it calls stay LGPL-2.1-or-later.
+license = "GPL-3.0-or-later"
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "luthier-gui"
+path = "src/main.rs"
+
+[dependencies]
+luthier-core.workspace = true
+slint.workspace = true
+tokio.workspace = true
+clap.workspace = true
+# Not used directly: turns on `fontconfig-dlopen` for the copy Slint's text
+# layout pulls in, so fontconfig is loaded at run time, as every desktop has
+# it, rather than needed at build time.
+fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"] }
+
+[build-dependencies]
+slint-build.workspace = true
+
+[dev-dependencies]
+# Drives the window headless in tests: no display, no compositor. Its version
+# must be Slint's own, exactly.
+i-slint-backend-testing = "=1.18.1"
+tempfile.workspace = true

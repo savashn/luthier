@@ -42,8 +42,60 @@ allow = [
     # "Incompatible With Secondary Licenses" notice, so it combines with the
     # LGPL. Its own files stay MPL.
     "MPL-2.0",
+    # arrayref, under the GUI's tiny-skia: permissive, BSD without the
+    # advertising clause.
+    "BSD-2-Clause",
 ]
 confidence-threshold = 0.9
+
+# The GUI prototype, and nothing else, is GPL-3.0: Slint is
+# GPL-3.0-only (or under licences of its own, which are not SPDX), so the
+# `luthier-gui` binary is distributed under GPL-3.0. The library crates it
+# calls stay LGPL-2.1-or-later, and their "or later" is what lets them combine
+# with it. Allowed per crate, so that nothing the CLI links can be GPL-3.0.
+[[licenses.exceptions]]
+crate = "luthier-gui"
+allow = ["GPL-3.0-or-later"]
+
+[[licenses.exceptions]]
+crate = "slint"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "slint-build"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "slint-macros"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-backend-selector"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-backend-winit"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-common"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-compiler"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-core"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-core-macros"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "i-slint-renderer-software"
+allow = ["GPL-3.0-only"]
 
 [licenses.private]
 # The workspace's own crates are not published, but their licence is still

@@ -57,7 +57,12 @@ rustPlatform.buildRustPackage {
     "--package"
     "luthier-cli"
   ];
-  cargoTestFlags = [ "--workspace" ];
+  # The GUI is not part of this package, and needs nothing it tests.
+  cargoTestFlags = [
+    "--workspace"
+    "--exclude"
+    "luthier-gui"
+  ];
 
   # The binary writes its own man page and completions, so they cannot drift
   # from the arguments it actually accepts.

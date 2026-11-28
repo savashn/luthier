@@ -1,0 +1,538 @@
+// The Luthier GUI prototype.
+//
+// Everything here is drawing. What a row says, which packages match and what
+// a package holds come from luthier-core through `src/main.rs`; this file
+// decides only where things go and which key does what.
+//
+// The window draws no title bar and no close button of its own: winit asks
+// the compositor for server-side decorations, so niri and Hyprland draw none,
+// KDE draws its own, and only GNOME, which offers none, gets winit's.
+
+import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
+
+export struct PackageRow {
+    id: string,
+    name: string,
+    summary: string,
+    version: string,
+    badge: string,
+}
+
+export struct Field {
+    label: string,
+    value: string,
+}
+
+export struct Detail {
+    id: string,
+    name: string,
+    description: string,
+    fields: [Field],
+}
+
+export enum Page { search, installed }
+
+// Which part of the window has the keyboard. Kept as state rather than read
+// from the widgets, so a key handler can decide without asking each one.
+export enum Area { search, list, detail }
+
+component Tab inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <bool> active;
+    callback clicked;
+    min-width: label-text.preferred-width + 24px;
+    height: 32px;
+    border-radius: 4px;
+    background: root.active ? Palette.control-background : transparent;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    label-text := Text {
+        text: root.label;
+        font-weight: root.active ? 700 : 400;
+        color: Palette.foreground;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        background: root.active ? Palette.accent-background : transparent;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <PackageRow> package;
+    in property <bool> selected;
+    in property <bool> focused;
+    callback clicked;
+    property <color> fg: root.selected && root.focused ? Palette.accent-foreground : Palette.foreground;
+    border-radius: 4px;
+    background: !root.selected ? transparent
+        : root.focused ? Palette.accent-background
+        : Palette.alternate-background;
+    accessible-role: list-item;
+    accessible-label: root.package.name;
+    accessible-description: root.package.summary;
+    accessible-item-selected: root.selected;
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.package.name;
+                font-weight: 600;
+                overflow: elide;
+                color: root.fg;
+            }
+            Text {
+                text: root.package.summary;
+                font-size: 12px;
+                overflow: elide;
+                color: root.fg;
+                opacity: 0.75;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 0;
+            Text {
+                text: root.package.version;
+                font-size: 12px;
+                horizontal-alignment: right;
+                color: root.fg;
+            }
+            Text {
+                text: root.package.badge;
+                font-size: 11px;
+                horizontal-alignment: right;
+                color: root.fg;
+                opacity: 0.75;
+            }
+        }
+    }
+}
+
+component Shortcut inherits Rectangle {
+    in property <string> keys;
+    in property <string> action;
+    height: 24px;
+    HorizontalLayout {
+        spacing: 16px;
+        Text {
+            width: 140px;
+            text: root.keys;
+            font-family: "monospace";
+            color: Palette.foreground;
+            horizontal-alignment: right;
+        }
+        Text {
+            text: root.action;
+            color: Palette.foreground;
+            overflow: elide;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Luthier";
+    preferred-width: 960px;
+    preferred-height: 640px;
+    background: Palette.background;
+    default-font-size: 14px;
+
+    in-out property <Page> page: Page.search;
+    in property <[PackageRow]> rows;
+    in-out property <int> current: -1;
+    in property <Detail> detail;
+    in property <bool> has-detail;
+    in property <string> status;
+    in property <bool> busy;
+    in property <string> empty-text;
+    in-out property <string> query;
+    in-out property <Area> area: Area.search;
+    in-out property <bool> help-open;
+
+    // A tiling compositor gives a window a column, often a third of the
+    // screen. Below this the panes stack: the list, or the detail of one row.
+    out property <bool> narrow: root.width < 680px;
+    property <bool> show-list: !root.narrow || root.area != Area.detail;
+    property <bool> show-detail: !root.narrow || root.area == Area.detail;
+    property <length> row-height: 56px;
+    property <int> page-rows: max(1, floor(list.visible-height / root.row-height));
+
+    callback query-edited(string);
+    // The selected row moved; the front end fetches its detail.
+    callback current-changed(int);
+    callback page-changed(Page);
+    callback refresh();
+    callback quit();
+
+    public function focus-search() {
+        root.area = Area.search;
+        search.focus();
+        search.select-all();
+    }
+
+    // Called when new rows arrive, so the selection never points past them.
+    public function rows-replaced() {
+        list.content-y = 0;
+        if root.rows.length == 0 {
+            root.current = -1;
+        } else {
+            root.select(0);
+        }
+    }
+
+    function select(index: int) {
+        if root.rows.length > 0 {
+            root.current = max(0, min(index, root.rows.length - 1));
+            // Keep the selected row in view: scrolling is the list's job,
+            // the keyboard only says which row.
+            if root.current * root.row-height < -list.content-y {
+                list.content-y = -(root.current * root.row-height);
+            } else if (root.current + 1) * root.row-height > -list.content-y + list.visible-height {
+                list.content-y = -((root.current + 1) * root.row-height - list.visible-height);
+            }
+            root.current-changed(root.current);
+        }
+    }
+
+    function focus-list() {
+        root.area = Area.list;
+        list-scope.focus();
+        if root.current < 0 && root.rows.length > 0 {
+            root.select(0);
+        }
+    }
+
+    function open-detail() {
+        if root.has-detail {
+            root.area = Area.detail;
+            detail-scope.focus();
+        }
+    }
+
+    function switch-page(page: Page) {
+        if root.page != page {
+            root.page = page;
+            root.page-changed(page);
+        }
+        if page == Page.search {
+            root.focus-search();
+        } else {
+            root.focus-list();
+        }
+    }
+
+    function scroll-detail(by: length) {
+        detail-view.content-y = min(0px, max(detail-view.content-y - by,
+            detail-view.visible-height - detail-view.content-height));
+    }
+
+    keys := FocusScope {
+        // Every key passes here before the focused widget sees it. What
+        // applies everywhere is handled first; then what applies where the
+        // keyboard is. Anything not handled goes on to the widget, so typing
+        // into the search field is never intercepted.
+        capture-key-pressed(event) => {
+            if root.help-open {
+                if event.text == Key.Escape || event.text == Key.F1 || event.text == "?" || event.text == "q" {
+                    root.help-open = false;
+                }
+                return accept;
+            }
+            if event.modifiers.control {
+                if event.text == "f" || event.text == "l" { root.switch-page(Page.search); return accept; }
+                if event.text == "1" { root.switch-page(Page.search); return accept; }
+                if event.text == "2" { root.switch-page(Page.installed); return accept; }
+                if event.text == "r" { root.refresh(); return accept; }
+                if event.text == "q" { root.quit(); return accept; }
+                return reject;
+            }
+            if event.text == Key.F1 {
+                root.help-open = true;
+                return accept;
+            }
+            if event.text == Key.F5 {
+                root.refresh();
+                return accept;
+            }
+
+            if root.area == Area.search {
+                if event.text == Key.DownArrow || event.text == Key.Return || event.text == Key.Tab {
+                    if root.rows.length > 0 { root.focus-list(); }
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    if root.query != "" {
+                        root.query = "";
+                        root.query-edited("");
+                    } else if root.rows.length > 0 {
+                        root.focus-list();
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+
+            if root.area == Area.list {
+                if event.text == Key.DownArrow || event.text == "j" { root.select(root.current + 1); return accept; }
+                if event.text == Key.UpArrow || event.text == "k" {
+                    if root.current <= 0 && root.page == Page.search {
+                        root.focus-search();
+                    } else {
+                        root.select(root.current - 1);
+                    }
+                    return accept;
+                }
+                if event.text == Key.PageDown || event.text == "d" {
+                    root.select(root.current + root.page-rows);
+                    return accept;
+                }
+                if event.text == Key.PageUp || event.text == "u" { root.select(root.current - root.page-rows); return accept; }
+                if event.text == Key.Home || event.text == "g" { root.select(0); return accept; }
+                if event.text == Key.End || event.text == "G" { root.select(root.rows.length - 1); return accept; }
+                if event.text == Key.Return || event.text == Key.RightArrow || event.text == "l" || event.text == Key.Tab {
+                    root.open-detail();
+                    return accept;
+                }
+                if event.text == "/" || event.text == Key.Escape {
+                    if root.page == Page.search || event.text == "/" {
+                        root.switch-page(Page.search);
+                    }
+                    return accept;
+                }
+                if event.text == "?" { root.help-open = true; return accept; }
+                return reject;
+            }
+
+            // The detail pane.
+            if event.text == Key.Escape || event.text == Key.LeftArrow || event.text == "h" || event.text == Key.Backtab {
+                root.focus-list();
+                return accept;
+            }
+            if event.text == Key.DownArrow || event.text == "j" { root.scroll-detail(40px); return accept; }
+            if event.text == Key.UpArrow || event.text == "k" { root.scroll-detail(-40px); return accept; }
+            if event.text == Key.PageDown || event.text == " " { root.scroll-detail(detail-view.visible-height - 40px); return accept; }
+            if event.text == Key.PageUp { root.scroll-detail(-(detail-view.visible-height - 40px)); return accept; }
+            if event.text == Key.Home || event.text == "g" { detail-view.content-y = 0; return accept; }
+            if event.text == "/" { root.switch-page(Page.search); return accept; }
+            if event.text == "?" { root.help-open = true; return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                Tab {
+                    label: "Search";
+                    active: root.page == Page.search;
+                    clicked => { root.switch-page(Page.search); }
+                }
+                Tab {
+                    label: "Installed";
+                    active: root.page == Page.installed;
+                    clicked => { root.switch-page(Page.installed); }
+                }
+                search := LineEdit {
+                    placeholder-text: "Search packages  ( / )";
+                    text <=> root.query;
+                    enabled: root.page == Page.search;
+                    edited(text) => { root.query-edited(text); }
+                    // A click puts the keyboard here too, so the state follows.
+                    changed has-focus => {
+                        if self.has-focus { root.area = Area.search; }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+
+                list-pane := Rectangle {
+                    x: 0;
+                    width: root.narrow ? parent.width : parent.width * 0.42;
+                    visible: root.show-list;
+
+                    list-scope := FocusScope {
+                        changed has-focus => {
+                            if self.has-focus { root.area = Area.list; }
+                        }
+                        list := ScrollView {
+                            content-height: root.rows.length * root.row-height;
+                            for package[index] in root.rows: Row {
+                                x: 8px;
+                                y: index * root.row-height;
+                                width: list.visible-width - 16px;
+                                height: root.row-height - 4px;
+                                package: package;
+                                selected: index == root.current;
+                                focused: list-scope.has-focus;
+                                clicked => {
+                                    root.focus-list();
+                                    root.select(index);
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: root.rows.length == 0;
+                        text: root.empty-text;
+                        color: Palette.foreground;
+                        opacity: 0.6;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: parent.width - 32px;
+                    }
+                }
+
+                Rectangle {
+                    visible: !root.narrow;
+                    x: list-pane.width;
+                    width: 1px;
+                    background: Palette.border;
+                }
+
+                detail-pane := Rectangle {
+                    x: root.narrow ? 0 : list-pane.width + 1px;
+                    width: parent.width - self.x;
+                    visible: root.show-detail;
+
+                    detail-scope := FocusScope {
+                        changed has-focus => {
+                            if self.has-focus { root.area = Area.detail; }
+                        }
+                        detail-view := ScrollView {
+                            VerticalLayout {
+                                padding: 20px;
+                                spacing: 12px;
+                                alignment: start;
+                                Text {
+                                    text: root.has-detail ? root.detail.name : "";
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    color: Palette.foreground;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    visible: root.has-detail && root.detail.description != "";
+                                    text: root.detail.description;
+                                    color: Palette.foreground;
+                                    wrap: word-wrap;
+                                }
+                                for field in root.detail.fields: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        width: 120px;
+                                        text: field.label;
+                                        color: Palette.foreground;
+                                        opacity: 0.6;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: field.value;
+                                        color: Palette.foreground;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: !root.has-detail;
+                        text: root.rows.length == 0 ? "" : "Select a package to see its details.";
+                        color: Palette.foreground;
+                        opacity: 0.6;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                background: Palette.alternate-background;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Text {
+                        text: (root.busy ? "Working…  " : "") + root.status;
+                        color: Palette.alternate-foreground;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        visible: !root.narrow;
+                        text: root.area == Area.search ? "↓ list   Esc clear   F1 keys"
+                            : root.area == Area.list ? "j/k move   Enter details   / search   F1 keys"
+                            : "j/k scroll   Esc back   F1 keys";
+                        color: Palette.alternate-foreground;
+                        opacity: 0.7;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if root.help-open: Rectangle {
+            background: #00000088;
+            TouchArea {
+                clicked => { root.help-open = false; }
+            }
+            Rectangle {
+                width: min(parent.width - 32px, 520px);
+                height: min(parent.height - 32px, help.preferred-height);
+                border-radius: 8px;
+                background: Palette.background;
+                border-width: 1px;
+                border-color: Palette.border;
+                help := VerticalLayout {
+                    padding: 20px;
+                    spacing: 2px;
+                    Text {
+                        text: "Keyboard";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                    }
+                    Rectangle { height: 8px; }
+                    Shortcut { keys: "/  Ctrl+F"; action: "Search"; }
+                    Shortcut { keys: "Ctrl+1  Ctrl+2"; action: "Search, Installed"; }
+                    Shortcut { keys: "↓  Enter  Tab"; action: "From search to the list"; }
+                    Shortcut { keys: "j k  ↑ ↓"; action: "Move in the list, scroll details"; }
+                    Shortcut { keys: "PgUp PgDn  u d"; action: "A page at a time"; }
+                    Shortcut { keys: "Home End  g G"; action: "First, last"; }
+                    Shortcut { keys: "Enter  →  l"; action: "Details of the selected package"; }
+                    Shortcut { keys: "Esc  ←  h"; action: "Back"; }
+                    Shortcut { keys: "Ctrl+R  F5"; action: "Update the package lists"; }
+                    Shortcut { keys: "Ctrl+Q"; action: "Quit"; }
+                    Shortcut { keys: "F1  ?"; action: "This help (Esc closes)"; }
+                }
+            }
+        }
+    }
+
+    init => {
+        root.focus-search();
+    }
+}
