@@ -11,8 +11,12 @@
 //! open for hours must not keep one. Reading the index again costs
 //! milliseconds; a stale answer costs trust.
 
-use luthier_core::api::{InstalledSummary, PackageInfo, Prepare, SearchFilter, SearchResult};
+use luthier_core::api::{
+  InstallPlan, InstalledSummary, LocationSummary, Outdated, PackageInfo, Prepare, RemovalPlan,
+  SearchFilter, SearchResult, Storage,
+};
 use luthier_core::download::Progress;
+use luthier_core::layout::LocationKind;
 use luthier_core::{Config, Layout, Result, Session};
 use luthier_manifest::Format;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,9 +46,24 @@ pub enum Request {
   Installed {
     generation: u64,
   },
+  /// What `luthier outdated` lists.
+  Outdated {
+    generation: u64,
+  },
   Info {
     generation: u64,
     id: String,
+  },
+  /// Where everything lives and which formats are preferred.
+  Settings,
+  /// `luthier location set` (`Some`) or `reset` (`None`).
+  SetLocation {
+    kind: LocationKind,
+    path: Option<PathBuf>,
+  },
+  /// `luthier formats set` (`Some`) or `reset` (`None`).
+  SetFormats {
+    formats: Option<BTreeSet<Format>>,
   },
   /// The picture of `id`, fetched once and cached.
   Image {
@@ -71,6 +90,10 @@ pub enum Request {
 pub enum Action {
   Install,
   Remove,
+  /// The package named, or with none every explicit one, as `luthier upgrade`.
+  Upgrade,
+  /// What nothing needs any more, as `luthier autoremove`.
+  Autoremove,
 }
 
 /// A plan, as the confirmation shows it.
@@ -93,6 +116,17 @@ pub enum Answer {
   Installed {
     generation: u64,
     results: Result<Vec<InstalledSummary>>,
+  },
+  Outdated {
+    generation: u64,
+    results: Result<Outdated>,
+  },
+  /// The settings as they now are, after a change if one was asked for.
+  Settings {
+    locations: Result<Vec<LocationSummary>>,
+    formats: Result<Option<Vec<Format>>>,
+    /// Why the change asked for was refused, if it was.
+    refused: Option<String>,
   },
   Info {
     generation: u64,
@@ -172,6 +206,7 @@ struct Batch {
   image: Option<Request>,
   plan: Option<Request>,
   runs: Vec<Request>,
+  settings: Vec<Request>,
 }
 
 impl Batch {
@@ -179,7 +214,12 @@ impl Batch {
     match request {
       Request::Startup => self.startup = true,
       Request::Refresh => self.refresh = true,
-      Request::Search { .. } | Request::Installed { .. } => self.list = Some(request),
+      Request::Search { .. } | Request::Installed { .. } | Request::Outdated { .. } => {
+        self.list = Some(request)
+      }
+      Request::Settings | Request::SetLocation { .. } | Request::SetFormats { .. } => {
+        self.settings.push(request)
+      }
       Request::Info { .. } => self.info = Some(request),
       Request::Image { .. } => self.image = Some(request),
       Request::Plan { .. } => self.plan = Some(request),
@@ -207,6 +247,10 @@ impl Batch {
       Some(Request::Installed { generation }) => deliver(Answer::Installed {
         generation,
         results: session(options).and_then(|s| s.list()),
+      }),
+      Some(Request::Outdated { generation }) => deliver(Answer::Outdated {
+        generation,
+        results: outdated(options).await,
       }),
       _ => {}
     }
@@ -237,6 +281,9 @@ impl Batch {
         plan: plan(options, action, &id, formats).await,
       });
     }
+    for request in self.settings {
+      deliver(settings(options, request));
+    }
     for request in self.runs {
       if let Request::Run {
         action,
@@ -261,13 +308,127 @@ async fn session_for(
   formats: Option<BTreeSet<Format>>,
 ) -> Result<Session> {
   let session = session(options)?.formats(formats, BTreeMap::new());
-  let named = [id.to_owned()];
+  let named: Vec<String> = (!id.is_empty())
+    .then(|| id.to_owned())
+    .into_iter()
+    .collect();
   let prepare = match action {
     Action::Install => Prepare::Install(&named),
+    Action::Upgrade => Prepare::Upgrade(&named),
     Action::Remove => Prepare::Remove,
+    Action::Autoremove => Prepare::Autoremove,
   };
   session.prepare(prepare).await?;
   Ok(session)
+}
+
+/// The packages `raw` names: one, or none for "every one".
+fn named(session: &Session, raw: &str) -> Result<Vec<luthier_manifest::PackageId>> {
+  if raw.is_empty() {
+    Ok(Vec::new())
+  } else {
+    Ok(vec![session.parse_id(raw)?])
+  }
+}
+
+/// An install or upgrade plan as lines for the confirmation.
+fn install_summary(plan: &InstallPlan) -> PlanSummary {
+  let mut lines: Vec<String> = plan
+    .actionable()
+    .map(|step| {
+      let formats = if step.formats.is_empty() {
+        String::new()
+      } else {
+        format!(" as {}", step.formats.join(", "))
+      };
+      let size = step
+        .download_bytes
+        .map(|b| format!(", {}", human_bytes(b)))
+        .unwrap_or_default();
+      format!(
+        "{} {}: {}{formats}{size}",
+        step.name, step.version, step.action
+      )
+    })
+    .collect();
+  let total = plan.total_download_bytes();
+  if total > 0 {
+    lines.push(format!("Download: {}", human_bytes(total)));
+  }
+  for held in &plan.held_back.updates {
+    lines.push(format!(
+      "Held back: {} stays at {} (pinned), {} is out",
+      held.name, held.installed, held.available
+    ));
+  }
+  for held in &plan.held_back.unavailable {
+    lines.push(format!(
+      "Held back: {} stays at {}",
+      held.name, held.installed
+    ));
+  }
+  for unplayable in &plan.unplayable {
+    lines.push(format!(
+      "Nothing installed plays {}'s {} content; {}",
+      unplayable.name, unplayable.content, unplayable.played_by
+    ));
+  }
+  for copy in &plan.on_system {
+    lines.push(copy.to_string());
+  }
+  PlanSummary {
+    nothing_to_do: plan.actionable().next().is_none() && plan.refusal().is_none(),
+    refusal: plan.refusal().map(|e| e.to_string()),
+    lines,
+  }
+}
+
+/// A removal plan as lines for the confirmation.
+fn removal_summary(plan: &RemovalPlan) -> PlanSummary {
+  let mut lines = Vec::new();
+  let mut refusal = None;
+  for target in &plan.packages {
+    if target.removing.is_empty() {
+      lines.push(format!(
+        "{} {}: remove, {} files",
+        target.name,
+        target.version,
+        target.files.len()
+      ));
+    } else {
+      lines.push(format!(
+        "{} {}: remove {} only, {} files; it stays installed as the rest",
+        target.name,
+        target.version,
+        target.removing.join(", "),
+        target.files.len()
+      ));
+    }
+    if !target.blocked_by.is_empty() {
+      refusal = Some(format!(
+        "{} is still needed by {}",
+        target.name,
+        target.blocked_by.join(", ")
+      ));
+    }
+  }
+  for kept in &plan.kept {
+    lines.push(format!(
+      "Kept {}: it is what plays {}'s {}",
+      kept.id, kept.for_package, kept.plays
+    ));
+  }
+  for stranded in &plan.stranded {
+    lines.push(format!(
+      "{}'s {} content would be left with nothing to play it",
+      stranded.id, stranded.content
+    ));
+  }
+  PlanSummary {
+    nothing_to_do: plan.packages.is_empty(),
+    lines,
+    refusal,
+  }
 }
 
 async fn plan(
@@ -277,91 +438,62 @@ async fn plan(
   formats: Option<BTreeSet<Format>>,
 ) -> Result<PlanSummary> {
   let session = session_for(options, action, raw, formats).await?;
-  let id = session.parse_id(raw)?;
-  match action {
-    Action::Install => {
-      let plan = session.plan_install(std::slice::from_ref(&id), false)?;
-      let mut lines: Vec<String> = plan
-        .actionable()
-        .map(|step| {
-          let formats = if step.formats.is_empty() {
-            String::new()
-          } else {
-            format!(" as {}", step.formats.join(", "))
-          };
-          let size = step
-            .download_bytes
-            .map(|b| format!(", {}", human_bytes(b)))
-            .unwrap_or_default();
-          format!(
-            "{} {}: {}{formats}{size}",
-            step.name, step.version, step.action
-          )
-        })
-        .collect();
-      let total = plan.total_download_bytes();
-      if total > 0 {
-        lines.push(format!("Download: {}", human_bytes(total)));
-      }
-      for unplayable in &plan.unplayable {
-        lines.push(format!(
-          "Nothing installed plays {}'s {} content; {}",
-          unplayable.name, unplayable.content, unplayable.played_by
-        ));
-      }
-      for copy in &plan.on_system {
-        lines.push(copy.to_string());
-      }
-      Ok(PlanSummary {
-        nothing_to_do: plan.actionable().next().is_none() && plan.refusal().is_none(),
-        refusal: plan.refusal().map(|e| e.to_string()),
-        lines,
-      })
-    }
-    Action::Remove => {
-      let plan = session.plan_remove(std::slice::from_ref(&id))?;
-      let mut lines = Vec::new();
-      let mut refusal = None;
-      for target in &plan.packages {
-        if target.removing.is_empty() {
-          lines.push(format!(
-            "{} {}: remove, {} files",
-            target.name,
-            target.version,
-            target.files.len()
-          ));
-        } else {
-          lines.push(format!(
-            "{} {}: remove {} only, {} files; it stays installed as the rest",
-            target.name,
-            target.version,
-            target.removing.join(", "),
-            target.files.len()
-          ));
-        }
-        if !target.blocked_by.is_empty() {
-          refusal = Some(format!(
-            "{} is still needed by {}",
-            target.name,
-            target.blocked_by.join(", ")
-          ));
-        }
-      }
-      for stranded in &plan.stranded {
-        lines.push(format!(
-          "{}'s {} content would be left with nothing to play it",
-          stranded.id, stranded.content
-        ));
-      }
-      Ok(PlanSummary {
-        lines,
-        refusal,
-        nothing_to_do: false,
-      })
-    }
-  }
+  let ids = named(&session, raw)?;
+  Ok(match action {
+    Action::Install => install_summary(&session.plan_install(&ids, false)?),
+    Action::Upgrade => install_summary(&session.plan_upgrade(&ids)?),
+    Action::Remove => removal_summary(&session.plan_remove(&ids)?),
+    Action::Autoremove => removal_summary(&session.plan_autoremove()?),
+  })
 }
 
+fn installed_said(outcome: &luthier_core::api::InstallOutcome) -> String {
+  let mut said: Vec<String> = outcome
+    .installed
+    .iter()
+    .map(|p| {
+      format!(
+        "Installed {} {} as {}",
+        p.name,
+        p.version,
+        p.formats.join(", ")
+      )
+    })
+    .collect();
+  said.extend(outcome.warnings.iter().cloned());
+  if said.is_empty() {
+    said.push("Nothing to do".into());
+  }
+  said.join("   ·   ")
+}
+
+fn removed_said(outcome: &luthier_core::api::RemoveOutcome) -> String {
+  let mut said: Vec<String> = outcome
+    .removed
+    .iter()
+    .map(|p| format!("Removed {} {}", p.name, p.version))
+    .chain(
+      outcome
+        .reduced
+        .iter()
+        .map(|p| format!("{} is now installed as {}", p.name, p.formats.join(", "))),
+    )
+    .collect();
+  said.extend(
+    outcome
+      .kept_files
+      .iter()
+      .map(|k| format!("kept {}: {}", k.path, k.reason)),
+  );
+  if said.is_empty() {
+    said.push("Nothing to do".into());
+  }
+  said.join("   ·   ")
+}
+
+/// Carries out what the user confirmed. Each plans again, as `luthier`
+/// does after its question, and refuses with that plan's own verdict rather
+/// than letting the installer decide afresh.
 async fn execute(
   options: &Options,
   action: Action,
@@ -370,51 +502,34 @@ async fn execute(
   deliver: &(impl Fn(Answer) + Sync),
 ) -> Result<String> {
   let session = session_for(options, action, raw, formats).await?;
-  let id = session.parse_id(raw)?;
+  let ids = named(&session, raw)?;
+  let mut progress = Reporter::new(deliver);
   match action {
     Action::Install => {
-      let mut progress = Reporter::new(deliver);
-      let outcome = session
-        .install(std::slice::from_ref(&id), false, &mut progress)
-        .await?;
+      if let Some(error) = session.plan_install(&ids, false)?.refusal() {
+        return Err(error);
+      }
+      let outcome = session.install(&ids, false, &mut progress).await?;
       if let Some(error) = outcome.incomplete() {
         return Err(error);
       }
-      let mut said: Vec<String> = outcome
-        .installed
-        .iter()
-        .map(|p| {
-          format!(
-            "Installed {} {} as {}",
-            p.name,
-            p.version,
-            p.formats.join(", ")
-          )
-        })
-        .collect();
-      said.extend(outcome.warnings.iter().cloned());
-      Ok(said.join("   ·   "))
+      Ok(installed_said(&outcome))
     }
-    Action::Remove => {
-      let outcome = session.remove(std::slice::from_ref(&id), false)?;
-      let mut said: Vec<String> = outcome
-        .removed
-        .iter()
-        .map(|p| format!("Removed {} {}", p.name, p.version))
-        .chain(
-          outcome
-            .reduced
-            .iter()
-            .map(|p| format!("{} is now installed as {}", p.name, p.formats.join(", "))),
-        )
-        .collect();
-      said.extend(
-        outcome
-          .kept_files
-          .iter()
-          .map(|k| format!("kept {}: {}", k.path, k.reason)),
-      );
-      Ok(said.join("   ·   "))
+    Action::Upgrade => {
+      let plan = session.plan_upgrade(&ids)?;
+      if let Some(error) = plan.refusal() {
+        return Err(error);
+      }
+      let outcome = session.upgrade(&plan, &mut progress).await?;
+      if let Some(error) = outcome.incomplete() {
+        return Err(error);
+      }
+      Ok(installed_said(&outcome))
+    }
+    Action::Remove => Ok(removed_said(&session.remove(&ids, false)?)),
+    Action::Autoremove => {
+      let plan = session.plan_autoremove()?;
+      Ok(removed_said(&session.autoremove(&plan)?))
     }
   }
 }
@@ -481,6 +596,51 @@ fn human_bytes(bytes: u64) -> String {
     format!("{bytes} B")
   } else {
     format!("{value:.1} {}", UNITS[unit])
+  }
+}
+
+/// `luthier outdated`, with the lists fetched first as the CLI does.
+async fn outdated(options: &Options) -> Result<Outdated> {
+  let session = session(options)?;
+  session.prepare(Prepare::Outdated).await?;
+  session.outdated()
+}
+
+/// Where the locations are read from: the layout before any is applied,
+/// as `luthier location` takes it.
+fn storage(options: &Options) -> Result<Storage> {
+  let home = match &options.root {
+    Some(root) => Layout::rooted_seeing_the_machine(root),
+    None => Layout::from_env()?,
+  };
+  Ok(Storage::new(home))
+}
+
+fn settings(options: &Options, request: Request) -> Answer {
+  let storage = match storage(options) {
+    Ok(storage) => storage,
+    Err(e) => {
+      let message = e.to_string();
+      return Answer::Settings {
+        locations: Err(e),
+        formats: Ok(None),
+        refused: Some(message),
+      };
+    }
+  };
+  let refused = match request {
+    Request::SetLocation {
+      kind,
+      path: Some(path),
+    } => storage.set(kind, &path).err(),
+    Request::SetLocation { kind, path: None } => storage.reset(kind).err(),
+    Request::SetFormats { formats } => storage.set_formats(formats).err(),
+    _ => None,
+  };
+  Answer::Settings {
+    locations: storage.show(),
+    formats: storage.formats(),
+    refused: refused.map(|e| e.to_string()),
   }
 }
 
@@ -670,6 +830,45 @@ mod tests {
     );
   }
 
+  #[test]
+  fn settings_list_every_location_and_refuse_a_missing_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(
+      options(root.path()),
+      vec![Request::SetLocation {
+        kind: LocationKind::Vst3,
+        path: Some(root.path().join("not-there")),
+      }],
+    );
+    let Some(Answer::Settings {
+      locations,
+      formats,
+      refused,
+    }) = answers
+      .into_iter()
+      .find(|a| matches!(a, Answer::Settings { .. }))
+    else {
+      panic!("no settings answer");
+    };
+    assert_eq!(locations.unwrap().len(), LocationKind::ALL.len());
+    assert_eq!(formats.unwrap(), None);
+    assert!(refused.unwrap().contains("not a directory"));
+  }
+
+  #[test]
+  fn nothing_installed_is_nothing_outdated() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(
+      options(root.path()),
+      vec![Request::Outdated { generation: 3 }],
+    );
+    assert!(
+      answers.iter().any(
+        |a| matches!(a, Answer::Outdated { generation: 3, results: Ok(o) } if o.updates.is_empty())
+      ),
+      "{answers:?}"
+    );
+  }
   #[test]
   fn queued_requests_of_one_kind_are_answered_once_with_the_newest() {
     let mut batch = Batch::default();

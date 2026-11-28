@@ -30,11 +30,19 @@ export struct Detail {
     fields: [Field],
 }
 
-export enum Page { search, installed }
+export enum Page { search, installed, updates, settings }
+
+// One location as the Settings page shows it.
+export struct LocationRow {
+    kind: string,
+    current: string,
+    configured: bool,
+    available: bool,
+}
 
 // Which part of the window has the keyboard. Kept as state rather than read
 // from the widgets, so a key handler can decide without asking each one.
-export enum Area { search, list, detail }
+export enum Area { search, list, detail, settings }
 
 component Tab inherits Rectangle {
     in property <string> label;
@@ -206,6 +214,19 @@ export component AppWindow inherits Window {
     in property <float> job-progress: -1;
     in property <string> job-label;
 
+    // The Settings page.
+    in property <[LocationRow]> locations;
+    in-out property <bool> pref-clap;
+    in-out property <bool> pref-vst3;
+    in-out property <bool> pref-lv2;
+    in property <string> pref-text;
+    callback set-location(string, string);
+    callback reset-location(string);
+    callback save-formats();
+    callback reset-formats();
+    callback upgrade-requested(bool);
+    callback autoremove-requested();
+
     callback filters-changed();
     callback ticks-changed();
     callback install-requested();
@@ -216,8 +237,8 @@ export component AppWindow inherits Window {
     // A tiling compositor gives a window a column, often a third of the
     // screen. Below this the panes stack: the list, or the detail of one row.
     out property <bool> narrow: root.width < 680px;
-    property <bool> show-list: !root.narrow || root.area != Area.detail;
-    property <bool> show-detail: !root.narrow || root.area == Area.detail;
+    property <bool> show-list: root.page != Page.settings && (!root.narrow || root.area != Area.detail);
+    property <bool> show-detail: root.page != Page.settings && (!root.narrow || root.area == Area.detail);
     property <length> row-height: 56px;
     property <int> page-rows: max(1, floor(list.visible-height / root.row-height));
 
@@ -280,6 +301,9 @@ export component AppWindow inherits Window {
         }
         if page == Page.search {
             root.focus-search();
+        } else if page == Page.settings {
+            root.area = Area.settings;
+            settings-scope.focus();
         } else {
             root.focus-list();
         }
@@ -341,6 +365,24 @@ export component AppWindow inherits Window {
                 }
                 return reject;
             }
+            // The Settings page is a form: Tab moves between its fields and
+            // letters are text, so nothing more is taken here.
+            // Ctrl shortcuts and F1 still go on to be handled below.
+            if root.page == Page.settings && !root.help-open && !event.modifiers.control && event.text != Key.F1 {
+                return reject;
+            }
+            // Upgrading and tidying, from the list or the details.
+            if !root.help-open && root.area != Area.search && !root.job-running {
+                if event.text == "U" { root.upgrade-requested(true); return accept; }
+                if event.text == "u" && root.page == Page.updates && root.has-detail {
+                    root.upgrade-requested(false);
+                    return accept;
+                }
+                if event.text == "A" && root.page == Page.installed {
+                    root.autoremove-requested();
+                    return accept;
+                }
+            }
             // Acting on the selected package, from the list or its details.
             if !root.help-open && root.area != Area.search && root.has-detail && !root.job-running {
                 if event.text == "i" { root.install-requested(); return accept; }
@@ -364,6 +406,8 @@ export component AppWindow inherits Window {
                 if event.text == "f" || event.text == "l" { root.switch-page(Page.search); return accept; }
                 if event.text == "1" { root.switch-page(Page.search); return accept; }
                 if event.text == "2" { root.switch-page(Page.installed); return accept; }
+                if event.text == "3" { root.switch-page(Page.updates); return accept; }
+                if event.text == "4" { root.switch-page(Page.settings); return accept; }
                 if event.text == "r" { root.refresh(); return accept; }
                 if event.text == "q" { root.quit(); return accept; }
                 return reject;
@@ -454,6 +498,16 @@ export component AppWindow inherits Window {
                     active: root.page == Page.installed;
                     clicked => { root.switch-page(Page.installed); }
                 }
+                Tab {
+                    label: "Updates";
+                    active: root.page == Page.updates;
+                    clicked => { root.switch-page(Page.updates); }
+                }
+                Tab {
+                    label: "Settings";
+                    active: root.page == Page.settings;
+                    clicked => { root.switch-page(Page.settings); }
+                }
                 search := LineEdit {
                     placeholder-text: "Search packages  ( / )";
                     text <=> root.query;
@@ -463,6 +517,24 @@ export component AppWindow inherits Window {
                     changed has-focus => {
                         if self.has-focus { root.area = Area.search; }
                     }
+                }
+            }
+
+            // What a page does to everything at once.
+            if root.page == Page.updates || root.page == Page.installed: HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 4px;
+                alignment: start;
+                if root.page == Page.updates: Button {
+                    text: "Upgrade all (Shift+U)";
+                    enabled: !root.job-running;
+                    clicked => { root.upgrade-requested(true); }
+                }
+                if root.page == Page.installed: Button {
+                    text: "Remove what nothing needs (Shift+A)";
+                    enabled: !root.job-running;
+                    clicked => { root.autoremove-requested(); }
                 }
             }
 
@@ -564,7 +636,7 @@ export component AppWindow inherits Window {
                 }
 
                 Rectangle {
-                    visible: !root.narrow;
+                    visible: !root.narrow && root.page != Page.settings;
                     x: list-pane.width;
                     width: 1px;
                     background: Palette.border;
@@ -669,6 +741,97 @@ export component AppWindow inherits Window {
                         opacity: 0.6;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                }
+
+                // Settings: a form, walked with Tab, so its keys are its own.
+                settings-scope := FocusScope {
+                    visible: root.page == Page.settings;
+                    changed has-focus => {
+                        if self.has-focus { root.area = Area.settings; }
+                    }
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: "Where things go";
+                                font-size: 18px;
+                                font-weight: 700;
+                                color: Palette.foreground;
+                            }
+                            Text {
+                                text: "Each must be a directory that exists, for instance on another disk. A location packages are installed in cannot be moved until they are removed.";
+                                color: Palette.foreground;
+                                opacity: 0.7;
+                                wrap: word-wrap;
+                            }
+                            for location in root.locations: VerticalLayout {
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        width: 90px;
+                                        text: location.kind;
+                                        font-weight: 600;
+                                        color: Palette.foreground;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: location.current + (location.available ? "" : "  (not there: is its disk mounted?)");
+                                        color: location.available ? Palette.foreground : #d13438;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    padding-left: 98px;
+                                    edit := LineEdit {
+                                        placeholder-text: "New directory, an absolute path";
+                                        accepted(text) => { root.set-location(location.kind, text); }
+                                    }
+                                    Button {
+                                        text: "Set";
+                                        clicked => { root.set-location(location.kind, edit.text); }
+                                    }
+                                    Button {
+                                        text: "Default";
+                                        enabled: location.configured;
+                                        clicked => { root.reset-location(location.kind); }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 12px; }
+                            Text {
+                                text: "Formats installed when none is chosen";
+                                font-size: 18px;
+                                font-weight: 700;
+                                color: Palette.foreground;
+                            }
+                            Text {
+                                text: root.pref-text;
+                                color: Palette.foreground;
+                                opacity: 0.7;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+                                CheckBox { text: "CLAP"; checked <=> root.pref-clap; }
+                                CheckBox { text: "VST3"; checked <=> root.pref-vst3; }
+                                CheckBox { text: "LV2"; checked <=> root.pref-lv2; }
+                                Button {
+                                    text: "Save";
+                                    clicked => { root.save-formats(); }
+                                }
+                                Button {
+                                    text: "Every format";
+                                    clicked => { root.reset-formats(); }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -790,7 +953,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     Shortcut { keys: "/  Ctrl+F"; action: "Search"; }
-                    Shortcut { keys: "Ctrl+1  Ctrl+2"; action: "Search, Installed"; }
+                    Shortcut { keys: "Ctrl+1 2 3 4"; action: "Search, Installed, Updates, Settings"; }
                     Shortcut { keys: "↓  Enter  Tab"; action: "From search to the list"; }
                     Shortcut { keys: "j k  ↑ ↓"; action: "Move in the list, scroll details"; }
                     Shortcut { keys: "PgUp PgDn  u d"; action: "A page at a time"; }
@@ -799,6 +962,8 @@ export component AppWindow inherits Window {
                     Shortcut { keys: "Esc  ←  h"; action: "Back"; }
                     Shortcut { keys: "i"; action: "Install, or apply the formats ticked"; }
                     Shortcut { keys: "x  Delete"; action: "Remove the package"; }
+                    Shortcut { keys: "u  Shift+U"; action: "Upgrade it (Updates page); upgrade all"; }
+                    Shortcut { keys: "Shift+A"; action: "Remove what nothing needs (Installed page)"; }
                     Shortcut { keys: "1 2 3"; action: "Tick CLAP, VST3, LV2 (in details)"; }
                     Shortcut { keys: "Alt+C V L B"; action: "Filter by CLAP, VST3, LV2, library"; }
                     Shortcut { keys: "Alt+G  Alt+K"; action: "Next category, next kind"; }

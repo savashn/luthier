@@ -18,7 +18,8 @@ cargo run -p luthier-gui -- --root /tmp/luthier-test
 `--root` and `--offline` mean what they mean for `luthier`. Without
 `--root` the window works on the real installation, as `luthier` does.
 
-On NixOS, run it from the development shell: winit, softbuffer and the text
+Installed, it is the `luthier` package (the window is `luthier-gui`); `luthier-cli`
+is the command line alone. On NixOS, run it from the development shell: winit, softbuffer and the text
 layout open Wayland, X11, xkbcommon and fontconfig at run time, and the shell
 puts them on `LD_LIBRARY_PATH`. After `flake.nix` changes, renew the shell with
 `direnv exec . true` outside the sandbox.
@@ -44,7 +45,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | Keys | Does |
 |---|---|
 | `/`, `Ctrl+F` | Search |
-| `Ctrl+1`, `Ctrl+2` | The Search and Installed pages |
+| `Ctrl+1` … `Ctrl+4` | The Search, Installed, Updates and Settings pages |
 | `↓`, `Enter`, `Tab` | From the search field to the list |
 | `j` `k`, `↑` `↓` | Move in the list; scroll the details |
 | `PgUp` `PgDn`, `u` `d` | A page at a time |
@@ -53,6 +54,8 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Esc`, `←`, `h` | Back; in the search field, clear it |
 | `i` | Install the selected package, or apply the formats ticked |
 | `x`, `Delete` | Remove it |
+| `u`, `Shift+U` | On Updates: upgrade the selected package; upgrade everything |
+| `Shift+A` | On Installed: remove what nothing needs (`autoremove`) |
 | `1` `2` `3` | In the details: tick CLAP, VST3, LV2 |
 | `Enter` / `y`, `Esc` / `n` | Confirm or cancel what is about to be done |
 | `Alt+C` `Alt+V` `Alt+L` `Alt+B` | Filter by CLAP, VST3, LV2, library |
@@ -87,6 +90,15 @@ GPL-3.0. The crates it calls, `luthier-core` and `luthier-manifest`, stay
 LGPL-2.1-or-later; their "or later" is what lets them combine with it.
 `deny.toml` allows GPL-3.0 for this crate and Slint's alone.
 
+## Pages
+
+- **Search**: every package, narrowed by the query and the filter bar.
+- **Installed**: what is installed; `Shift+A` removes what nothing needs.
+- **Updates**: what `luthier outdated` lists; `u` upgrades one, `Shift+U` all.
+- **Settings**: where each part lives (cache, libraries, plugins, or one
+  format alone), and the formats installed when none is chosen. A form: `Tab`
+  moves between fields, `Enter` in a path sets it.
+
 ## Formats
 
 The details tick what the package is installed in, or for one not installed
@@ -98,8 +110,10 @@ choice at all: the package keeps getting whatever it offers.
 
 ## Not yet
 
-- Upgrade, autoremove and locations are still the CLI's. Progress shows the
-  download only, and a run cannot be cancelled from the window.
+- Progress shows the download only, and a run cannot be cancelled from the
+  window: stopping between two packages is safe, in the middle of one is not
+  yet defined.
+- `export`, `import`, `pin` and `verify` are the command line's.
 - Building a session is repeated from `luthier-cli`; it belongs in
   `luthier_core::api`.
 - Packaging: no .deb, .rpm or Flatpak yet. A Flatpak must share the host's
