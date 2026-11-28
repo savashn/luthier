@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 luthier-core.workspace = true
+luthier-manifest.workspace = true
 slint.workspace = true
 tokio.workspace = true
 clap.workspace = true

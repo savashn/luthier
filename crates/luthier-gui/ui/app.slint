@@ -8,7 +8,7 @@
 // the compositor for server-side decorations, so niri and Hyprland draw none,
 // KDE draws its own, and only GNOME, which offers none, gets winit's.
 
-import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ProgressIndicator, ScrollView, Palette } from "std-widgets.slint";
 
 export struct PackageRow {
     id: string,
@@ -167,6 +167,52 @@ export component AppWindow inherits Window {
     in-out property <Area> area: Area.search;
     in-out property <bool> help-open;
 
+    // Filters. A format box unticked everywhere keeps every format; index 0
+    // of each list is "all".
+    in-out property <bool> filter-clap;
+    in-out property <bool> filter-vst3;
+    in-out property <bool> filter-lv2;
+    in-out property <bool> filter-library;
+    in property <[string]> categories: ["All categories"];
+    in-out property <int> category-index: 0;
+    in property <[string]> kinds: ["All kinds"];
+    in-out property <int> kind-index: 0;
+    in-out property <int> installed-index: 0;
+    property <[string]> installed-choices: ["Installed or not", "Installed", "Not installed"];
+
+    // What the selected package offers and has, and the formats ticked for
+    // it: what Install installs, or what Apply leaves it with.
+    in property <bool> offers-clap;
+    in property <bool> offers-vst3;
+    in property <bool> offers-lv2;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <bool> detail-installed;
+    in property <bool> ticks-differ;
+    in-out property <bool> tick-clap;
+    in-out property <bool> tick-vst3;
+    in-out property <bool> tick-lv2;
+    property <int> offered-count: (root.offers-clap ? 1 : 0) + (root.offers-vst3 ? 1 : 0) + (root.offers-lv2 ? 1 : 0);
+
+    // The confirmation of an install or removal.
+    in property <bool> dialog-open;
+    in property <string> dialog-title;
+    in property <[string]> dialog-lines;
+    in property <string> dialog-refusal;
+    in property <string> dialog-confirm;
+
+    // An install or removal under way.
+    in property <bool> job-running;
+    in property <float> job-progress: -1;
+    in property <string> job-label;
+
+    callback filters-changed();
+    callback ticks-changed();
+    callback install-requested();
+    callback remove-requested();
+    callback dialog-accepted();
+    callback dialog-dismissed();
+
     // A tiling compositor gives a window a column, often a third of the
     // screen. Below this the panes stack: the list, or the detail of one row.
     out property <bool> narrow: root.width < 680px;
@@ -239,6 +285,21 @@ export component AppWindow inherits Window {
         }
     }
 
+    function cycle(index: int, count: int) -> int {
+        return mod(index + 1, count);
+    }
+
+    function filters-touched() {
+        root.filters-changed();
+    }
+
+    function toggle-tick(format: string) {
+        if format == "clap" && root.offers-clap { root.tick-clap = !root.tick-clap; }
+        if format == "vst3" && root.offers-vst3 { root.tick-vst3 = !root.tick-vst3; }
+        if format == "lv2" && root.offers-lv2 { root.tick-lv2 = !root.tick-lv2; }
+        root.ticks-changed();
+    }
+
     function scroll-detail(by: length) {
         detail-view.content-y = min(0px, max(detail-view.content-y - by,
             detail-view.visible-height - detail-view.content-height));
@@ -250,6 +311,49 @@ export component AppWindow inherits Window {
         // keyboard is. Anything not handled goes on to the widget, so typing
         // into the search field is never intercepted.
         capture-key-pressed(event) => {
+            // A confirmation takes every key until it is answered.
+            if root.dialog-open {
+                if event.text == Key.Escape || event.text == "n" {
+                    root.dialog-dismissed();
+                } else if (event.text == Key.Return || event.text == "y") && root.dialog-confirm != "" {
+                    root.dialog-accepted();
+                }
+                return accept;
+            }
+            if event.modifiers.alt && !root.help-open {
+                if event.text == "c" { root.filter-clap = !root.filter-clap; root.filters-touched(); return accept; }
+                if event.text == "v" { root.filter-vst3 = !root.filter-vst3; root.filters-touched(); return accept; }
+                if event.text == "l" { root.filter-lv2 = !root.filter-lv2; root.filters-touched(); return accept; }
+                if event.text == "b" { root.filter-library = !root.filter-library; root.filters-touched(); return accept; }
+                if event.text == "g" { root.category-index = root.cycle(root.category-index, root.categories.length); root.filters-touched(); return accept; }
+                if event.text == "k" { root.kind-index = root.cycle(root.kind-index, root.kinds.length); root.filters-touched(); return accept; }
+                if event.text == "i" { root.installed-index = root.cycle(root.installed-index, 3); root.filters-touched(); return accept; }
+                if event.text == "0" {
+                    root.filter-clap = false;
+                    root.filter-vst3 = false;
+                    root.filter-lv2 = false;
+                    root.filter-library = false;
+                    root.category-index = 0;
+                    root.kind-index = 0;
+                    root.installed-index = 0;
+                    root.filters-touched();
+                    return accept;
+                }
+                return reject;
+            }
+            // Acting on the selected package, from the list or its details.
+            if !root.help-open && root.area != Area.search && root.has-detail && !root.job-running {
+                if event.text == "i" { root.install-requested(); return accept; }
+                if (event.text == "x" || event.text == Key.Delete) && root.detail-installed {
+                    root.remove-requested();
+                    return accept;
+                }
+            }
+            if !root.help-open && root.area == Area.detail {
+                if event.text == "1" { root.toggle-tick("clap"); return accept; }
+                if event.text == "2" { root.toggle-tick("vst3"); return accept; }
+                if event.text == "3" { root.toggle-tick("lv2"); return accept; }
+            }
             if root.help-open {
                 if event.text == Key.Escape || event.text == Key.F1 || event.text == "?" || event.text == "q" {
                     root.help-open = false;
@@ -362,6 +466,57 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // Filters, on the Search page. Two rows, so a narrow column
+            // still holds them.
+            if root.page == Page.search: VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 4px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    CheckBox {
+                        text: "CLAP";
+                        checked <=> root.filter-clap;
+                        toggled => { root.filters-touched(); }
+                    }
+                    CheckBox {
+                        text: "VST3";
+                        checked <=> root.filter-vst3;
+                        toggled => { root.filters-touched(); }
+                    }
+                    CheckBox {
+                        text: "LV2";
+                        checked <=> root.filter-lv2;
+                        toggled => { root.filters-touched(); }
+                    }
+                    CheckBox {
+                        text: "Library";
+                        checked <=> root.filter-library;
+                        toggled => { root.filters-touched(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ComboBox {
+                        model: root.categories;
+                        current-index <=> root.category-index;
+                        selected => { root.filters-touched(); }
+                    }
+                    ComboBox {
+                        model: root.kinds;
+                        current-index <=> root.kind-index;
+                        selected => { root.filters-touched(); }
+                    }
+                    ComboBox {
+                        model: root.installed-choices;
+                        current-index <=> root.installed-index;
+                        selected => { root.filters-touched(); }
+                    }
+                }
+            }
+
             Rectangle {
                 vertical-stretch: 1;
 
@@ -374,19 +529,24 @@ export component AppWindow inherits Window {
                         changed has-focus => {
                             if self.has-focus { root.area = Area.list; }
                         }
-                        list := ScrollView {
-                            content-height: root.rows.length * root.row-height;
-                            for package[index] in root.rows: Row {
-                                x: 8px;
-                                y: index * root.row-height;
-                                width: list.visible-width - 16px;
-                                height: root.row-height - 4px;
-                                package: package;
-                                selected: index == root.current;
-                                focused: list-scope.has-focus;
-                                clicked => {
-                                    root.focus-list();
-                                    root.select(index);
+                        // A ListView builds only the rows in view. A plain
+                        // `for` built every match on each keystroke, which
+                        // is what froze typing.
+                        list := ListView {
+                            for package[index] in root.rows: Rectangle {
+                                height: root.row-height;
+                                Row {
+                                    x: 8px;
+                                    y: 2px;
+                                    width: parent.width - 16px;
+                                    height: parent.height - 4px;
+                                    package: package;
+                                    selected: index == root.current;
+                                    focused: list-scope.has-focus;
+                                    clicked => {
+                                        root.focus-list();
+                                        root.select(index);
+                                    }
                                 }
                             }
                         }
@@ -437,6 +597,52 @@ export component AppWindow inherits Window {
                                     color: Palette.foreground;
                                     wrap: word-wrap;
                                 }
+                                if root.has-detail && root.has-picture: Image {
+                                    source: root.picture;
+                                    height: min(240px, self.width * self.source.height / max(1, self.source.width));
+                                    image-fit: contain;
+                                    horizontal-alignment: left;
+                                    accessible-role: image;
+                                    accessible-label: "Picture of " + root.detail.name;
+                                }
+                                // Which formats to have it in, where there is
+                                // a choice; keys 1 2 3 tick them.
+                                if root.has-detail && root.offered-count > 1: HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    if root.offers-clap: CheckBox {
+                                        text: "CLAP (1)";
+                                        checked <=> root.tick-clap;
+                                        toggled => { root.ticks-changed(); }
+                                    }
+                                    if root.offers-vst3: CheckBox {
+                                        text: "VST3 (2)";
+                                        checked <=> root.tick-vst3;
+                                        toggled => { root.ticks-changed(); }
+                                    }
+                                    if root.offers-lv2: CheckBox {
+                                        text: "LV2 (3)";
+                                        checked <=> root.tick-lv2;
+                                        toggled => { root.ticks-changed(); }
+                                    }
+                                }
+                                if root.has-detail: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Button {
+                                        text: !root.detail-installed ? "Install (i)"
+                                            : root.ticks-differ ? "Apply formats (i)"
+                                            : "Reinstall (i)";
+                                        primary: !root.detail-installed || root.ticks-differ;
+                                        enabled: !root.job-running;
+                                        clicked => { root.install-requested(); }
+                                    }
+                                    if root.detail-installed: Button {
+                                        text: "Remove (x)";
+                                        enabled: !root.job-running;
+                                        clicked => { root.remove-requested(); }
+                                    }
+                                }
                                 for field in root.detail.fields: HorizontalLayout {
                                     spacing: 12px;
                                     Text {
@@ -467,6 +673,26 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // An install or removal under way: what, and how far.
+            if root.job-running: HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 4px;
+                spacing: 12px;
+                Text {
+                    text: root.job-label;
+                    color: Palette.foreground;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                ProgressIndicator {
+                    width: 160px;
+                    indeterminate: root.job-progress < 0;
+                    progress: max(0, root.job-progress);
+                }
+            }
+
             Rectangle {
                 height: 28px;
                 background: Palette.alternate-background;
@@ -483,9 +709,9 @@ export component AppWindow inherits Window {
                     }
                     Text {
                         visible: !root.narrow;
-                        text: root.area == Area.search ? "↓ list   Esc clear   F1 keys"
-                            : root.area == Area.list ? "j/k move   Enter details   / search   F1 keys"
-                            : "j/k scroll   Esc back   F1 keys";
+                        text: root.area == Area.search ? "↓ list   Esc clear   Alt+C/V/L filter   F1 keys"
+                            : root.area == Area.list ? "j/k move   Enter details   i install   x remove   F1 keys"
+                            : "1 2 3 formats   i install   x remove   Esc back   F1 keys";
                         color: Palette.alternate-foreground;
                         opacity: 0.7;
                         vertical-alignment: center;
@@ -494,6 +720,53 @@ export component AppWindow inherits Window {
             }
         }
 
+
+        if root.dialog-open: Rectangle {
+            background: #00000088;
+            TouchArea {}
+            Rectangle {
+                width: min(parent.width - 32px, 560px);
+                height: min(parent.height - 32px, dialog.preferred-height);
+                border-radius: 8px;
+                background: Palette.background;
+                border-width: 1px;
+                border-color: Palette.border;
+                dialog := VerticalLayout {
+                    padding: 20px;
+                    spacing: 8px;
+                    Text {
+                        text: root.dialog-title;
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                    for line in root.dialog-lines: Text {
+                        text: line;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                    if root.dialog-refusal != "": Text {
+                        text: root.dialog-refusal;
+                        color: #d13438;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Button {
+                            text: root.dialog-confirm == "" ? "Close (Esc)" : "Cancel (Esc)";
+                            clicked => { root.dialog-dismissed(); }
+                        }
+                        if root.dialog-confirm != "": Button {
+                            text: root.dialog-confirm + " (Enter)";
+                            primary: true;
+                            clicked => { root.dialog-accepted(); }
+                        }
+                    }
+                }
+            }
+        }
         if root.help-open: Rectangle {
             background: #00000088;
             TouchArea {
@@ -524,6 +797,12 @@ export component AppWindow inherits Window {
                     Shortcut { keys: "Home End  g G"; action: "First, last"; }
                     Shortcut { keys: "Enter  →  l"; action: "Details of the selected package"; }
                     Shortcut { keys: "Esc  ←  h"; action: "Back"; }
+                    Shortcut { keys: "i"; action: "Install, or apply the formats ticked"; }
+                    Shortcut { keys: "x  Delete"; action: "Remove the package"; }
+                    Shortcut { keys: "1 2 3"; action: "Tick CLAP, VST3, LV2 (in details)"; }
+                    Shortcut { keys: "Alt+C V L B"; action: "Filter by CLAP, VST3, LV2, library"; }
+                    Shortcut { keys: "Alt+G  Alt+K"; action: "Next category, next kind"; }
+                    Shortcut { keys: "Alt+I  Alt+0"; action: "Installed or not; clear filters"; }
                     Shortcut { keys: "Ctrl+R  F5"; action: "Update the package lists"; }
                     Shortcut { keys: "Ctrl+Q"; action: "Quit"; }
                     Shortcut { keys: "F1  ?"; action: "This help (Esc closes)"; }

@@ -66,7 +66,7 @@ url = { version = "2.5.8", features = ["serde"] }
 percent-encoding = "2.3.2"
 # The GUI prototype only. winit on Wayland and X11, drawn in software: no
 # OpenGL to find at run time, and no system tray, which niri does not have.
-slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-wayland", "backend-winit-x11", "renderer-software", "accessibility"] }
+slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit-wayland", "backend-winit-x11", "renderer-software", "accessibility", "image-default-formats"] }
 slint-build = "1.18.1"
 
 assert_cmd = "2.2.2"

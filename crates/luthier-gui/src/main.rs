@@ -7,14 +7,17 @@
 mod worker;
 
 use clap::Parser;
-use luthier_core::api::{InstalledSummary, PackageInfo, SearchResult};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use luthier_core::api::{InstalledSummary, PackageInfo, SearchFilter, SearchResult};
+use luthier_manifest::Format;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use worker::{Answer, Options, Request};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use worker::{Action, Answer, Options, Request};
 
 slint::include_modules!();
 
@@ -36,7 +39,6 @@ struct Args {
   #[arg(long)]
   offline: bool,
 }
-
 /// Which answer the window is waiting for. An answer carries the generation
 /// of the request it answers, and one older than the newest is dropped: the
 /// user has typed or moved on since.
@@ -44,6 +46,7 @@ struct Args {
 struct Generations {
   list: AtomicU64,
   info: AtomicU64,
+  plan: AtomicU64,
 }
 
 impl Generations {
@@ -56,56 +59,145 @@ impl Generations {
   }
 }
 
+/// The package whose details are shown, as far as acting on it needs.
+#[derive(Debug, Clone, Default)]
+struct Selected {
+  id: String,
+  name: String,
+  /// Plugin formats its release offers here.
+  offered: BTreeSet<Format>,
+  /// Plugin formats it is installed in; empty when it is not installed.
+  installed: BTreeSet<Format>,
+  is_installed: bool,
+}
+
+/// An install or removal shown for confirmation, run once confirmed.
+#[derive(Debug, Clone)]
+struct Pending {
+  action: Action,
+  id: String,
+  name: String,
+  formats: Option<BTreeSet<Format>>,
+}
+
+/// What the window needs to ask and to judge answers, shared with the
+/// closures that deliver them.
+///
+/// Three workers, not one: a package's details may need its document
+/// fetched from the network, with retries, and an install takes as long as
+/// its download; neither may hold back the list the user is typing into.
+#[derive(Clone)]
+struct Front {
+  generations: Arc<Generations>,
+  lists: Sender<Request>,
+  details: Sender<Request>,
+  jobs: Sender<Request>,
+  selected: Arc<Mutex<Selected>>,
+  pending: Arc<Mutex<Option<Pending>>>,
+  /// Shown beside the status, so a window reading a scratch root says so.
+  location: Arc<str>,
+}
+
+impl Front {
+  fn send(&self, request: Request) {
+    let worker = match request {
+      Request::Info { .. } | Request::Image { .. } => &self.details,
+      Request::Plan { .. } | Request::Run { .. } => &self.jobs,
+      _ => &self.lists,
+    };
+    let _ = worker.send(request);
+  }
+
+  fn selected(&self) -> Selected {
+    self.selected.lock().map(|s| s.clone()).unwrap_or_default()
+  }
+}
+
+/// How long typing or moving the selection must pause before anything is
+/// asked: a burst of keys is one request, not one per key.
+const SETTLE: Duration = Duration::from_millis(150);
+
 fn main() -> Result<(), slint::PlatformError> {
   let args = Args::parse();
   let ui = AppWindow::new()?;
-  let generations = Arc::new(Generations::default());
-  let (requests, receiver) = channel::<Request>();
+  let (lists, list_receiver) = channel::<Request>();
+  let (details, detail_receiver) = channel::<Request>();
+  let (jobs, job_receiver) = channel::<Request>();
+  let options = Options {
+    root: args.root.clone(),
+    registry_path: args.registry_path,
+    offline: args.offline,
+  };
+  let front = Front {
+    generations: Arc::new(Generations::default()),
+    lists,
+    details,
+    jobs,
+    selected: Arc::default(),
+    pending: Arc::default(),
+    location: match &args.root {
+      Some(root) => format!("reading {}", root.display()).into(),
+      None => "".into(),
+    },
+  };
 
-  {
+  for receiver in [list_receiver, detail_receiver, job_receiver] {
     let weak = ui.as_weak();
-    let generations = generations.clone();
-    let requests = requests.clone();
-    worker::spawn(
-      Options {
-        root: args.root,
-        registry_path: args.registry_path,
-        offline: args.offline,
-      },
-      receiver,
-      move |answer| {
-        let generations = generations.clone();
-        let requests = requests.clone();
-        let _ = weak.upgrade_in_event_loop(move |ui| apply(&ui, answer, &generations, &requests));
-      },
-    );
+    let front = front.clone();
+    worker::spawn(options.clone(), receiver, move |answer| {
+      let front = front.clone();
+      let _ = weak.upgrade_in_event_loop(move |ui| apply(&ui, answer, &front));
+    });
   }
 
+  let choices = SearchFilter::choices();
+  let with_all = |all: &str, values: &[String]| {
+    let mut labels = vec![SharedString::from(all)];
+    labels.extend(values.iter().map(|v| SharedString::from(v.as_str())));
+    ModelRc::from(Rc::new(VecModel::from(labels)))
+  };
+  ui.set_categories(with_all("All categories", &choices.categories));
+  ui.set_kinds(with_all("All kinds", &choices.kinds));
+
+  let typing = Rc::new(Timer::default());
   ui.on_query_edited({
     let weak = ui.as_weak();
-    let generations = generations.clone();
-    let requests = requests.clone();
+    let front = front.clone();
+    let typing = typing.clone();
     move |_| {
+      let weak = weak.clone();
+      let front = front.clone();
+      typing.start(TimerMode::SingleShot, SETTLE, move || {
+        if let Some(ui) = weak.upgrade() {
+          request_page(&ui, &front);
+        }
+      });
+    }
+  });
+  ui.on_filters_changed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
       if let Some(ui) = weak.upgrade() {
-        request_page(&ui, &generations, &requests);
+        request_page(&ui, &front);
       }
     }
   });
   ui.on_page_changed({
     let weak = ui.as_weak();
-    let generations = generations.clone();
-    let requests = requests.clone();
+    let front = front.clone();
     move |_| {
       if let Some(ui) = weak.upgrade() {
         ui.set_has_detail(false);
-        request_page(&ui, &generations, &requests);
+        request_page(&ui, &front);
       }
     }
   });
+  let moving = Rc::new(Timer::default());
   ui.on_current_changed({
     let weak = ui.as_weak();
-    let generations = generations.clone();
-    let requests = requests.clone();
+    let front = front.clone();
+    let moving = moving.clone();
     move |index| {
       let Some(ui) = weak.upgrade() else { return };
       let Some(row) = usize::try_from(index)
@@ -114,21 +206,91 @@ fn main() -> Result<(), slint::PlatformError> {
       else {
         return;
       };
-      let generation = Generations::next(&generations.info);
-      let _ = requests.send(Request::Info {
-        generation,
-        id: row.id.to_string(),
+      // Claimed now, so an answer for the row just left is already stale.
+      let generation = Generations::next(&front.generations.info);
+      let front = front.clone();
+      moving.start(TimerMode::SingleShot, SETTLE, move || {
+        front.send(Request::Info {
+          generation,
+          id: row.id.to_string(),
+        });
       });
+    }
+  });
+  ui.on_ticks_changed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        let selected = front.selected();
+        ui.set_ticks_differ(selected.is_installed && ticked(&ui, &selected) != selected.installed);
+      }
+    }
+  });
+  ui.on_install_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        request_install(&ui, &front);
+      }
+    }
+  });
+  ui.on_remove_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        let selected = front.selected();
+        ask_plan(&ui, &front, Action::Remove, &selected, None);
+      }
+    }
+  });
+  ui.on_dialog_accepted({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      let Some(ui) = weak.upgrade() else { return };
+      ui.set_dialog_open(false);
+      let Some(pending) = front.pending.lock().ok().and_then(|mut p| p.take()) else {
+        return;
+      };
+      ui.set_job_running(true);
+      ui.set_job_progress(-1.0);
+      ui.set_job_label(
+        match pending.action {
+          Action::Install => format!("Installing {}…", pending.name),
+          Action::Remove => format!("Removing {}…", pending.name),
+        }
+        .into(),
+      );
+      front.send(Request::Run {
+        action: pending.action,
+        id: pending.id,
+        formats: pending.formats,
+      });
+    }
+  });
+  ui.on_dialog_dismissed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        ui.set_dialog_open(false);
+      }
+      if let Ok(mut pending) = front.pending.lock() {
+        *pending = None;
+      }
     }
   });
   ui.on_refresh({
     let weak = ui.as_weak();
-    let requests = requests.clone();
+    let front = front.clone();
     move || {
       if let Some(ui) = weak.upgrade() {
         ui.set_busy(true);
       }
-      let _ = requests.send(Request::Refresh);
+      front.send(Request::Refresh);
     }
   });
   ui.on_quit(|| {
@@ -136,57 +298,224 @@ fn main() -> Result<(), slint::PlatformError> {
   });
 
   ui.set_busy(true);
-  ui.set_status("Checking the package lists…".into());
-  let _ = requests.send(Request::Startup);
-  request_page(&ui, &generations, &requests);
+  set_status(&ui, &front, "Checking the package lists…");
+  front.send(Request::Startup);
+  request_page(&ui, &front);
 
   ui.run()
 }
 
-/// Asks for what the current page lists.
-fn request_page(ui: &AppWindow, generations: &Generations, requests: &Sender<Request>) {
-  let generation = Generations::next(&generations.list);
-  match ui.get_page() {
-    Page::Search => {
-      let query = ui.get_query().to_string();
-      if query.trim().is_empty() {
-        set_rows(ui, Vec::new(), "Type to search the package lists.");
-        return;
-      }
-      let _ = requests.send(Request::Search { generation, query });
-    }
-    Page::Installed => {
-      let _ = requests.send(Request::Installed { generation });
-    }
+/// The plugin formats ticked for `selected`, of those it offers.
+fn ticked(ui: &AppWindow, selected: &Selected) -> BTreeSet<Format> {
+  [
+    (Format::Clap, ui.get_tick_clap()),
+    (Format::Vst3, ui.get_tick_vst3()),
+    (Format::Lv2, ui.get_tick_lv2()),
+  ]
+  .into_iter()
+  .filter(|(format, ticked)| *ticked && selected.offered.contains(format))
+  .map(|(format, _)| format)
+  .collect()
+}
+
+/// Install, or with the package installed apply the formats ticked: taking
+/// some away is a removal of those, adding any is an install in exactly
+/// the ticked ones. Core plans either; this only says which was asked.
+fn request_install(ui: &AppWindow, front: &Front) {
+  let selected = front.selected();
+  if selected.id.is_empty() {
+    return;
+  }
+  let ticks = ticked(ui, &selected);
+  if selected.offered.len() > 1 && ticks.is_empty() {
+    set_status(ui, front, "Tick at least one format");
+    return;
+  }
+  if selected.is_installed
+    && !selected.installed.is_empty()
+    && ticks.is_subset(&selected.installed)
+    && ticks != selected.installed
+  {
+    let taking = selected.installed.difference(&ticks).cloned().collect();
+    return ask_plan(ui, front, Action::Remove, &selected, Some(taking));
+  }
+  // Every format offered ticked is no choice at all: the package keeps
+  // getting whatever it offers, as the CLI without `--format`.
+  let formats = (selected.offered.len() > 1 && ticks != selected.offered).then_some(ticks);
+  ask_plan(ui, front, Action::Install, &selected, formats);
+}
+
+fn ask_plan(
+  ui: &AppWindow,
+  front: &Front,
+  action: Action,
+  selected: &Selected,
+  formats: Option<BTreeSet<Format>>,
+) {
+  if selected.id.is_empty() || ui.get_job_running() {
+    return;
+  }
+  if let Ok(mut pending) = front.pending.lock() {
+    *pending = Some(Pending {
+      action,
+      id: selected.id.clone(),
+      name: selected.name.clone(),
+      formats: formats.clone(),
+    });
+  }
+  set_status(ui, front, "Working out what that does…");
+  front.send(Request::Plan {
+    generation: Generations::next(&front.generations.plan),
+    action,
+    id: selected.id.clone(),
+    formats,
+  });
+}
+
+/// What the filter bar keeps.
+fn filter(ui: &AppWindow) -> SearchFilter {
+  let formats = [
+    (Format::Clap, ui.get_filter_clap()),
+    (Format::Vst3, ui.get_filter_vst3()),
+    (Format::Lv2, ui.get_filter_lv2()),
+    (Format::Library, ui.get_filter_library()),
+  ]
+  .into_iter()
+  .filter(|(_, on)| *on)
+  .map(|(format, _)| format)
+  .collect();
+  let chosen = |index: i32, labels: ModelRc<SharedString>| {
+    usize::try_from(index)
+      .ok()
+      .filter(|i| *i > 0)
+      .and_then(|i| labels.row_data(i))
+  };
+  SearchFilter {
+    formats,
+    categories: chosen(ui.get_category_index(), ui.get_categories())
+      .and_then(|label| label.parse().ok())
+      .into_iter()
+      .collect(),
+    kinds: chosen(ui.get_kind_index(), ui.get_kinds())
+      .and_then(|label| label.parse().ok())
+      .into_iter()
+      .collect(),
+    installed: match ui.get_installed_index() {
+      1 => Some(true),
+      2 => Some(false),
+      _ => None,
+    },
   }
 }
 
-fn apply(ui: &AppWindow, answer: Answer, generations: &Generations, requests: &Sender<Request>) {
+fn set_status(ui: &AppWindow, front: &Front, status: &str) {
+  let shown = if front.location.is_empty() {
+    status.to_owned()
+  } else {
+    format!("{status}   ·   {}", front.location)
+  };
+  ui.set_status(shown.into());
+}
+
+/// Asks for what the current page lists. An empty search lists every
+/// package, so the lists can be browsed without knowing a name.
+fn request_page(ui: &AppWindow, front: &Front) {
+  let generation = Generations::next(&front.generations.list);
+  match ui.get_page() {
+    Page::Search => front.send(Request::Search {
+      generation,
+      query: ui.get_query().trim().to_owned(),
+      filter: filter(ui),
+    }),
+    Page::Installed => front.send(Request::Installed { generation }),
+  }
+}
+
+/// Asks again for the details of the selected row, after it changed.
+fn request_detail(ui: &AppWindow, front: &Front) {
+  let row = usize::try_from(ui.get_current())
+    .ok()
+    .and_then(|i| ui.get_rows().row_data(i));
+  if let Some(row) = row {
+    front.send(Request::Info {
+      generation: Generations::next(&front.generations.info),
+      id: row.id.to_string(),
+    });
+  }
+}
+
+fn plugin_formats(names: &[String]) -> BTreeSet<Format> {
+  names
+    .iter()
+    .filter_map(|name| name.parse::<Format>().ok())
+    .filter(luthier_core::formats::is_choosable)
+    .collect()
+}
+
+fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo) {
+  let selected = Selected {
+    id: info.id.clone(),
+    name: info.name.clone(),
+    offered: plugin_formats(&info.formats),
+    installed: plugin_formats(&info.installed_formats),
+    is_installed: info.installed_version.is_some(),
+  };
+  ui.set_offers_clap(selected.offered.contains(&Format::Clap));
+  ui.set_offers_vst3(selected.offered.contains(&Format::Vst3));
+  ui.set_offers_lv2(selected.offered.contains(&Format::Lv2));
+  // Ticked: what it has, or everything it offers.
+  let ticks = if selected.installed.is_empty() {
+    &selected.offered
+  } else {
+    &selected.installed
+  };
+  ui.set_tick_clap(ticks.contains(&Format::Clap));
+  ui.set_tick_vst3(ticks.contains(&Format::Vst3));
+  ui.set_tick_lv2(ticks.contains(&Format::Lv2));
+  ui.set_ticks_differ(false);
+  ui.set_detail_installed(selected.is_installed);
+  ui.set_detail(detail(info));
+  ui.set_has_detail(true);
+  // The picture comes after the details, and belongs to them: an answer
+  // for a package the user has moved past is dropped with them.
+  ui.set_has_picture(false);
+  if info.image.is_some() {
+    front.send(Request::Image {
+      generation: front.generations.info.load(Ordering::SeqCst),
+      id: info.id.clone(),
+    });
+  }
+  if let Ok(mut current) = front.selected.lock() {
+    *current = selected;
+  }
+}
+
+fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
   match answer {
     Answer::Status(status) => {
       ui.set_busy(false);
-      ui.set_status(status.into());
+      set_status(ui, front, &status);
     }
     Answer::Refreshed(status) => {
       ui.set_busy(false);
-      ui.set_status(status.into());
-      request_page(ui, generations, requests);
+      set_status(ui, front, &status);
+      request_page(ui, front);
     }
     Answer::Search {
       generation,
       results,
     } => {
-      if !Generations::is_current(&generations.list, generation) {
+      if !Generations::is_current(&front.generations.list, generation) {
         return;
       }
       match results {
         Ok(results) => {
           let empty = format!("Nothing matches “{}”.", ui.get_query());
-          set_rows(ui, results.iter().map(search_row).collect(), &empty);
+          set_rows(ui, front, results.iter().map(search_row).collect(), &empty);
         }
         Err(e) => {
-          set_rows(ui, Vec::new(), "");
-          ui.set_status(format!("Search failed: {e}").into());
+          set_rows(ui, front, Vec::new(), "");
+          set_status(ui, front, &format!("Search failed: {e}"));
         }
       }
     }
@@ -194,18 +523,19 @@ fn apply(ui: &AppWindow, answer: Answer, generations: &Generations, requests: &S
       generation,
       results,
     } => {
-      if !Generations::is_current(&generations.list, generation) {
+      if !Generations::is_current(&front.generations.list, generation) {
         return;
       }
       match results {
         Ok(results) => set_rows(
           ui,
+          front,
           results.iter().map(installed_row).collect(),
           "Nothing is installed yet.",
         ),
         Err(e) => {
-          set_rows(ui, Vec::new(), "");
-          ui.set_status(format!("Cannot read what is installed: {e}").into());
+          set_rows(ui, front, Vec::new(), "");
+          set_status(ui, front, &format!("Cannot read what is installed: {e}"));
         }
       }
     }
@@ -214,27 +544,115 @@ fn apply(ui: &AppWindow, answer: Answer, generations: &Generations, requests: &S
       info,
       warnings,
     } => {
-      if !Generations::is_current(&generations.info, generation) {
+      if !Generations::is_current(&front.generations.info, generation) {
         return;
       }
       if !warnings.is_empty() {
-        ui.set_status(warnings.join("; ").into());
+        set_status(ui, front, &warnings.join("; "));
       }
       match info {
-        Ok(info) => {
-          ui.set_detail(detail(&info));
-          ui.set_has_detail(true);
-        }
+        Ok(info) => show_detail(ui, front, &info),
         Err(e) => {
           ui.set_has_detail(false);
-          ui.set_status(format!("No details: {e}").into());
+          set_status(ui, front, &format!("No details: {e}"));
         }
       }
+    }
+    Answer::Plan {
+      generation,
+      action,
+      plan,
+    } => {
+      if !Generations::is_current(&front.generations.plan, generation) {
+        return;
+      }
+      let name = front
+        .pending
+        .lock()
+        .ok()
+        .and_then(|p| p.as_ref().map(|p| p.name.clone()))
+        .unwrap_or_default();
+      match plan {
+        Ok(plan) => {
+          set_status(ui, front, "");
+          let mut lines = plan.lines;
+          if plan.nothing_to_do {
+            lines.push("Nothing to do: it is already installed like this.".into());
+          }
+          ui.set_dialog_title(
+            match action {
+              Action::Install => format!("Install {name}?"),
+              Action::Remove => format!("Remove {name}?"),
+            }
+            .into(),
+          );
+          ui.set_dialog_lines(ModelRc::from(Rc::new(VecModel::from(
+            lines
+              .into_iter()
+              .map(SharedString::from)
+              .collect::<Vec<_>>(),
+          ))));
+          ui.set_dialog_refusal(plan.refusal.clone().unwrap_or_default().into());
+          ui.set_dialog_confirm(
+            if plan.refusal.is_some() || plan.nothing_to_do {
+              ""
+            } else {
+              match action {
+                Action::Install => "Install",
+                Action::Remove => "Remove",
+              }
+            }
+            .into(),
+          );
+          ui.set_dialog_open(true);
+        }
+        Err(e) => {
+          if let Ok(mut pending) = front.pending.lock() {
+            *pending = None;
+          }
+          set_status(ui, front, &e.to_string());
+        }
+      }
+    }
+    Answer::Image { generation, path } => {
+      if !Generations::is_current(&front.generations.info, generation) {
+        return;
+      }
+      if let Some(picture) = path.and_then(|path| slint::Image::load_from_path(&path).ok()) {
+        ui.set_picture(picture);
+        ui.set_has_picture(true);
+      }
+    }
+    Answer::Progress { label, done, total } => match total {
+      Some(total) if total > 0 => {
+        ui.set_job_progress(done as f32 / total as f32);
+        ui.set_job_label(format!("{label}: {} of {}", mib(done), mib(total)).into());
+      }
+      _ => {
+        ui.set_job_progress(-1.0);
+        ui.set_job_label(format!("{label}: {}", mib(done)).into());
+      }
+    },
+    Answer::Done { result } => {
+      ui.set_job_running(false);
+      match result {
+        Ok(said) => set_status(ui, front, &said),
+        Err(e) => set_status(ui, front, &format!("Failed: {e}")),
+      }
+      request_page(ui, front);
+      request_detail(ui, front);
     }
   }
 }
 
-fn set_rows(ui: &AppWindow, rows: Vec<PackageRow>, empty: &str) {
+fn mib(bytes: u64) -> String {
+  format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn set_rows(ui: &AppWindow, front: &Front, rows: Vec<PackageRow>, empty: &str) {
+  // Whatever detail was on its way belongs to a row that is gone; the new
+  // first row asks for its own.
+  Generations::next(&front.generations.info);
   if rows.is_empty() {
     ui.set_has_detail(false);
   }
@@ -559,5 +977,140 @@ mod tests {
   #[test]
   fn a_wide_window_shows_both_panes() {
     assert!(!window(960).get_narrow());
+  }
+
+  fn alt(ui: &AppWindow, text: &str) {
+    let alt: SharedString = Key::Alt.into();
+    ui.window()
+      .dispatch_event(WindowEvent::KeyPressed { text: alt.clone() });
+    send(ui, text);
+    ui.window()
+      .dispatch_event(WindowEvent::KeyReleased { text: alt });
+  }
+
+  fn counter() -> Rc<Cell<u32>> {
+    Rc::new(Cell::new(0))
+  }
+
+  #[test]
+  fn alt_keys_toggle_filters_and_alt_zero_clears_them() {
+    let ui = window(960);
+    let changes = counter();
+    ui.on_filters_changed({
+      let changes = changes.clone();
+      move || changes.set(changes.get() + 1)
+    });
+    ui.set_categories(ModelRc::from(Rc::new(VecModel::from(vec![
+      SharedString::from("All categories"),
+      SharedString::from("instrument"),
+    ]))));
+    alt(&ui, "c");
+    alt(&ui, "l");
+    alt(&ui, "g");
+    alt(&ui, "i");
+    assert!(ui.get_filter_clap() && ui.get_filter_lv2() && !ui.get_filter_vst3());
+    assert_eq!(ui.get_category_index(), 1);
+    assert_eq!(ui.get_installed_index(), 1);
+    alt(&ui, "g");
+    assert_eq!(ui.get_category_index(), 0, "cycling wraps to all");
+    alt(&ui, "0");
+    assert!(!ui.get_filter_clap() && !ui.get_filter_lv2());
+    assert_eq!(ui.get_installed_index(), 0);
+    assert_eq!(changes.get(), 6);
+    assert_eq!(
+      ui.get_query(),
+      "",
+      "Alt keys never type into the search field"
+    );
+  }
+
+  #[test]
+  fn i_and_x_act_on_the_selected_package_but_not_from_the_search_field() {
+    let ui = window(960);
+    rows(&ui, 2);
+    let installs = counter();
+    let removals = counter();
+    ui.on_install_requested({
+      let installs = installs.clone();
+      move || installs.set(installs.get() + 1)
+    });
+    ui.on_remove_requested({
+      let removals = removals.clone();
+      move || removals.set(removals.get() + 1)
+    });
+
+    send(&ui, "i");
+    assert_eq!(installs.get(), 0, "in the search field it is a letter");
+    assert_eq!(ui.get_query(), "i");
+
+    send(&ui, Key::DownArrow);
+    send(&ui, "i");
+    assert_eq!(installs.get(), 1);
+    send(&ui, "x");
+    assert_eq!(
+      removals.get(),
+      0,
+      "nothing to remove when it is not installed"
+    );
+    ui.set_detail_installed(true);
+    send(&ui, Key::Delete);
+    assert_eq!(removals.get(), 1);
+
+    ui.set_job_running(true);
+    send(&ui, "i");
+    assert_eq!(installs.get(), 1, "not while another job runs");
+  }
+
+  #[test]
+  fn number_keys_tick_only_the_formats_offered() {
+    let ui = window(960);
+    rows(&ui, 1);
+    ui.set_offers_clap(true);
+    ui.set_offers_vst3(true);
+    ui.set_tick_clap(true);
+    ui.set_tick_vst3(true);
+    let ticks = counter();
+    ui.on_ticks_changed({
+      let ticks = ticks.clone();
+      move || ticks.set(ticks.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+    send(&ui, "1");
+    assert!(!ui.get_tick_clap());
+    send(&ui, "3");
+    assert!(!ui.get_tick_lv2(), "LV2 is not offered");
+    assert_eq!(ticks.get(), 2);
+  }
+
+  #[test]
+  fn the_confirmation_takes_every_key_until_answered() {
+    let ui = window(960);
+    rows(&ui, 2);
+    let accepted = counter();
+    let dismissed = counter();
+    ui.on_dialog_accepted({
+      let accepted = accepted.clone();
+      move || accepted.set(accepted.get() + 1)
+    });
+    ui.on_dialog_dismissed({
+      let dismissed = dismissed.clone();
+      move || dismissed.set(dismissed.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    ui.set_dialog_open(true);
+    ui.set_dialog_confirm("Install".into());
+    send(&ui, "j");
+    assert_eq!(ui.get_current(), 0, "the list does not move under it");
+    send(&ui, Key::Return);
+    assert_eq!(accepted.get(), 1);
+
+    // A refusal can only be closed.
+    ui.set_dialog_confirm("".into());
+    send(&ui, Key::Return);
+    assert_eq!(accepted.get(), 1);
+    send(&ui, Key::Escape);
+    assert_eq!(dismissed.get(), 1);
   }
 }
