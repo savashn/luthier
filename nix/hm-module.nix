@@ -387,6 +387,16 @@ in
       description = "The luthier package to install and to apply the declaration with.";
     };
 
+    desktopApp = {
+      enable = mkEnableOption "the desktop app, `luthier-gui`, beside the command line";
+      package = mkOption {
+        type = types.package;
+        default = pkgs.callPackage ./gui.nix { luthier-cli = cfg.package; };
+        defaultText = literalExpression "luthier's desktop app, around `package`";
+        description = "The desktop app to install. It carries the command line as well.";
+      };
+    };
+
     packages = packagesOption;
 
     prune = mkOption {
@@ -512,7 +522,9 @@ in
   };
 
   config = mkIf cfg.enable {
-    home.packages = [ cfg.package ];
+    # The desktop app carries the command line, so it replaces it here
+    # rather than colliding with it.
+    home.packages = [ (if cfg.desktopApp.enable then cfg.desktopApp.package else cfg.package) ];
 
     # CLAP_PATH and VST3_PATH add to a host's own search path, so the
     # directory is simply put in front. LV2_PATH replaces it, so the places
