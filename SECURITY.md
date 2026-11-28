@@ -101,7 +101,12 @@ Permission bits are reduced to `0o755` for directories and executables and
 `0o644` otherwise. setuid, setgid and sticky bits never reach the disk.
 
 Limits bound decompression bombs: maximum entry count, maximum total expanded
-size, maximum single-entry size, maximum path depth and length.
+size and maximum single-entry size (`ExtractLimits`). The total and per-entry
+ceilings scale with the artifact's declared download size, by ratio, so a
+large sample library still installs while an archive that expands out of all
+proportion to its size does not. Every entry name is also held to at most 32
+components and 1024 bytes, by the same `ArchivePath` rules a manifest path
+obeys.
 
 Files are created with `O_CREAT|O_EXCL`, which does not follow a symlink at the
 final path component, and parent directories are created by us rather than with
@@ -139,6 +144,9 @@ two, and both are fixed in the binary:
    under the same provenance attestation, and nothing is fetched for it. It is
    consulted first, so it wins any package ID both sources carry — which is how it corrects the other one.
 2. **The Open Audio Stack registry**, which carries almost every package.
+   Nothing in this project reviews its entries, so a file is taken from it
+   only from an `https` URL: the downloader goes by a URL's scheme, and a
+   `file://` one would be read from the local disk.
 
 There is no command to add a source, and `config.json` cannot name one. `--registry-path` replaces
 both with a local directory for one command; it is hidden, and exists for
