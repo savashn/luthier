@@ -4529,3 +4529,268 @@ fn a_release_check_that_gets_no_answer_does_not_hold_up_outdated() {
   );
   assert!(!String::from_utf8_lossy(&output.stdout).contains("is out"));
 }
+
+// ------------------------------------------------------------- formats --
+
+fn installed_formats(fixture: &Fixture) -> (bool, bool) {
+  (
+    fixture.clap_dir().join("Testsynth.clap").exists(),
+    fixture.vst3_dir().join("Testsynth.vst3").exists(),
+  )
+}
+
+fn run_ok(command: &mut Command) -> String {
+  let output = command.output().unwrap();
+  assert!(
+    output.status.success(),
+    "{}{}",
+    stdout_of(&output),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  stdout_of(&output)
+}
+
+#[test]
+fn install_takes_only_the_formats_asked_for_and_changing_them_reinstalls() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "clap"]),
+  );
+  assert_eq!(installed_formats(&fixture), (true, false));
+  assert!(run_ok(fixture.luthier().arg("list")).contains("clap"));
+
+  // The same version in another format is not "already installed".
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "vst3"]),
+  );
+  assert_eq!(
+    installed_formats(&fixture),
+    (false, true),
+    "the format no longer chosen is deleted, not left behind"
+  );
+
+  // Asking again for what is installed does nothing.
+  let again = run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "vst3"]),
+  );
+  assert!(again.contains("already installed"), "{again}");
+}
+
+#[test]
+fn a_format_the_package_does_not_offer_is_refused_with_what_it_does() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+
+  let output = fixture
+    .luthier()
+    .args(["install", "testsynth", "--format", "lv2"])
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(stderr.contains("clap, vst3"), "{stderr}");
+  assert_eq!(installed_formats(&fixture), (false, false));
+
+  let output = fixture
+    .luthier()
+    .args(["install", "testsynth", "--format", "vst2"])
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+}
+
+#[test]
+fn an_upgrade_keeps_the_formats_chosen() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "clap"]),
+  );
+
+  add_release(&fixture, "testsynth", "1.3.0", &[]);
+  run_ok(fixture.luthier().args(["upgrade", "testsynth"]));
+  let list = run_ok(fixture.luthier().arg("list"));
+  assert!(list.contains("1.3.0"), "{list}");
+  assert_eq!(installed_formats(&fixture), (true, false));
+}
+
+#[test]
+fn remove_can_take_some_formats_and_leave_the_package() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  assert_eq!(installed_formats(&fixture), (true, true));
+
+  let removed = run_ok(
+    fixture
+      .luthier()
+      .args(["remove", "testsynth", "--format", "vst3"]),
+  );
+  assert!(removed.contains("now installed as clap"), "{removed}");
+  assert_eq!(installed_formats(&fixture), (true, false));
+
+  // What is left is the choice now: an upgrade does not bring VST3 back.
+  add_release(&fixture, "testsynth", "1.3.0", &[]);
+  run_ok(fixture.luthier().args(["upgrade", "testsynth"]));
+  assert_eq!(installed_formats(&fixture), (true, false));
+
+  let output = fixture
+    .luthier()
+    .args(["remove", "testsynth", "--format", "vst3"])
+    .output()
+    .unwrap();
+  assert!(
+    !output.status.success(),
+    "it is no longer installed as vst3"
+  );
+
+  run_ok(fixture.luthier().args(["remove", "testsynth"]));
+  assert_eq!(installed_formats(&fixture), (false, false));
+  assert!(!run_ok(fixture.luthier().arg("list")).contains("Testsynth"));
+}
+
+#[test]
+fn the_format_preference_applies_when_none_is_asked_for() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+
+  let shown = run_ok(fixture.luthier().arg("formats"));
+  assert!(shown.contains("every format"), "{shown}");
+  let set = run_ok(fixture.luthier().args(["formats", "set", "vst3"]));
+  assert!(set.contains("vst3"), "{set}");
+
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  assert_eq!(installed_formats(&fixture), (false, true));
+
+  let reset = run_ok(fixture.luthier().args(["formats", "reset"]));
+  assert!(reset.contains("every format"), "{reset}");
+  let refused = fixture
+    .luthier()
+    .args(["formats", "set", "library"])
+    .output()
+    .unwrap();
+  assert!(!refused.status.success());
+}
+
+#[test]
+fn an_export_carries_the_formats_chosen_to_another_machine() {
+  let source = Fixture::new();
+  let artifact = source.make_artifact("Testsynth");
+  source.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(
+    source
+      .luthier()
+      .args(["install", "testsynth", "--format", "clap"]),
+  );
+  let exported = run_ok(source.luthier().arg("export"));
+  assert!(exported.contains("formats = [\"clap\"]"), "{exported}");
+
+  let file = source.root().join("exported.toml");
+  std::fs::write(&file, &exported).unwrap();
+  let target = Fixture::new();
+  target.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(target.luthier().arg("import").arg(&file));
+  assert_eq!(installed_formats(&target), (true, false));
+}
+
+#[test]
+fn a_format_can_be_given_a_directory_of_its_own() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  let vst3 = fixture.root().join("disk/vst3-plugins");
+  std::fs::create_dir_all(&vst3).unwrap();
+
+  run_ok(
+    fixture
+      .luthier()
+      .arg("location")
+      .arg("set")
+      .arg("vst3")
+      .arg(&vst3),
+  );
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  assert!(
+    vst3.join("Testsynth.vst3").is_dir(),
+    "VST3 went to its own directory"
+  );
+  assert!(
+    fixture.clap_dir().join("Testsynth.clap").is_file(),
+    "CLAP stayed where it was"
+  );
+
+  // It holds a package, so it cannot be moved away from under it.
+  let refused = fixture
+    .luthier()
+    .args(["location", "reset", "vst3"])
+    .output()
+    .unwrap();
+  assert!(!refused.status.success());
+
+  // Removal reaches it, being a managed root.
+  run_ok(fixture.luthier().args(["remove", "testsynth"]));
+  assert!(!vst3.join("Testsynth.vst3").exists());
+  run_ok(fixture.luthier().args(["location", "reset", "vst3"]));
+}
+
+#[test]
+fn search_keeps_only_what_its_filters_name() {
+  let fixture = Fixture::new();
+  let synth = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &synth, &[]);
+  let other = fixture.make_artifact("Otherfx");
+  fixture.add_plugin("otherfx", "1.0.0", &other, &[]);
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "otherfx", "--format", "clap"]),
+  );
+
+  let both = run_ok(fixture.luthier().args(["search", "--format", "vst3"]));
+  assert!(
+    both.contains("testsynth") && both.contains("otherfx"),
+    "{both}"
+  );
+  let none = run_ok(fixture.luthier().args(["search", "--format", "lv2"]));
+  assert!(
+    !none.contains("testsynth") && !none.contains("otherfx"),
+    "{none}"
+  );
+
+  let installed = run_ok(fixture.luthier().args(["search", "--installed"]));
+  assert!(
+    installed.contains("otherfx") && !installed.contains("testsynth"),
+    "{installed}"
+  );
+  let not = run_ok(fixture.luthier().args(["search", "--not-installed"]));
+  assert!(
+    not.contains("testsynth") && !not.contains("otherfx"),
+    "{not}"
+  );
+
+  let kind = run_ok(fixture.luthier().args(["search", "--kind", "library"]));
+  assert!(!kind.contains("testsynth"), "{kind}");
+
+  let typo = fixture
+    .luthier()
+    .args(["search", "--category", "efect"])
+    .output()
+    .unwrap();
+  assert!(!typo.status.success());
+  assert!(String::from_utf8_lossy(&typo.stderr).contains("unknown category"));
+}

@@ -8,16 +8,17 @@ mod args;
 mod progress;
 mod render;
 
-use args::{CacheCommand, Cli, Command, GlobalArgs, LocationCommand};
+use args::{CacheCommand, Cli, Command, FormatsCommand, GlobalArgs, LocationCommand};
 use clap::Parser;
 use luthier_core::api::{Prepare, Session, Storage};
 use luthier_core::envfile::EnvFile;
 use luthier_core::error::{Error, ExitCode, Result};
 use luthier_core::layout::LocationKind;
 use luthier_core::{Config, Layout};
-use luthier_manifest::PackageId;
+use luthier_manifest::{Format, PackageId};
 use progress::{BarProgress, Display};
 use render::Reporter;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 
 /// Lets a closed pipe end the process, as it does every other Unix tool.
@@ -141,7 +142,12 @@ fn build_layout(global: &GlobalArgs) -> Result<Layout> {
 fn build_session(global: &GlobalArgs) -> Result<Session> {
   let layout = build_layout(global)?;
   let config = match &global.registry_path {
-    Some(path) => luthier_core::config::from_path(path),
+    // Other sources, the same preferences: which formats to install is
+    // the user's, whatever is being read.
+    Some(path) => Config {
+      formats: Config::load(&layout)?.formats,
+      ..luthier_core::config::from_path(path)
+    },
     None => Config::load(&layout)?,
   };
   let mut session = Session::new(layout, config)?.offline(global.offline);
@@ -300,6 +306,9 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
   if let Command::Location { command } = &cli.command {
     return run_location(global, command.as_ref(), reporter);
   }
+  if let Command::Formats { command } = &cli.command {
+    return run_formats(global, command.as_ref());
+  }
 
   // A session is one command, and whether it stops at the first package
   // that fails is part of what that command was asked.
@@ -385,6 +394,8 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
       let env_file = import_file
         .as_ref()
         .expect("read before the session's registries were");
+      // Each package in the formats the file says were chosen for it.
+      let session = session.formats(None, env_file.chosen_formats());
 
       let plan = session.plan_import(env_file, *prune)?;
       // The plan says what the prune removes, and why it removes nothing
@@ -445,8 +456,25 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
       tell_of_a_newer_luthier(&session, global, reporter).await;
     }
 
-    Command::Search { query } => {
-      reporter.search(&session.search(query)?);
+    Command::Search {
+      query,
+      format,
+      category,
+      kind,
+      installed,
+      not_installed,
+    } => {
+      let filter = luthier_core::api::SearchFilter {
+        formats: parse_values(format, "format")?,
+        categories: parse_values(category, "category")?,
+        kinds: parse_values(kind, "kind")?,
+        installed: match (installed, not_installed) {
+          (true, _) => Some(true),
+          (_, true) => Some(false),
+          _ => None,
+        },
+      };
+      reporter.search(&session.search_filtered(query, &filter)?);
     }
 
     Command::Info { package } => {
@@ -469,10 +497,31 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
     }
 
     Command::Install {
-      packages, force, ..
+      packages,
+      force,
+      format,
+      ..
     } => {
       let ids = ids(&session, packages)?;
-      let plan = session.plan_install(&ids, *force)?;
+      let chosen = formats_named(format)?;
+      let asking = chosen.is_none() && can_ask(global);
+      let session = session.formats(chosen, BTreeMap::new());
+      let mut plan = session.plan_install(&ids, *force)?;
+      // Asked per package, of those the command names that offer more
+      // than one format; the answers go back to the session, which plans
+      // again with them. Dependencies get what the preference says.
+      let session = if asking {
+        let answers = ask_install_formats(&plan)?;
+        if answers.is_empty() {
+          session
+        } else {
+          let session = session.formats(None, answers);
+          plan = session.plan_install(&ids, *force)?;
+          session
+        }
+      } else {
+        session
+      };
 
       // A blocked plan and a plan with nothing to do both end here, so the
       // plan is the answer and is rendered as one.
@@ -504,9 +553,28 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
       }
     }
 
-    Command::Remove { packages, force } => {
+    Command::Remove {
+      packages,
+      force,
+      format,
+    } => {
       let ids = ids(&session, packages)?;
-      let plan = session.plan_remove(&ids)?;
+      let chosen = formats_named(format)?;
+      let asking = chosen.is_none() && can_ask(global);
+      let session = session.formats(chosen, BTreeMap::new());
+      let mut plan = session.plan_remove(&ids)?;
+      let session = if asking {
+        let answers = ask_removal_formats(&plan)?;
+        if answers.is_empty() {
+          session
+        } else {
+          let session = session.formats(None, answers);
+          plan = session.plan_remove(&ids)?;
+          session
+        }
+      } else {
+        session
+      };
       // A preview, silent under `--json`: the outcome below is the one
       // document, as it is for `install`.
       reporter.removal_preview(&plan);
@@ -619,7 +687,10 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
 
     // Unreachable: handled before a session is built, since neither needs
     // one. Kept exhaustive so a new command cannot be forgotten here.
-    Command::Completions { .. } | Command::Man | Command::Location { .. } => {
+    Command::Completions { .. }
+    | Command::Man
+    | Command::Location { .. }
+    | Command::Formats { .. } => {
       unreachable!("handled before the session")
     }
   }
@@ -658,3 +729,170 @@ fn run_location(
   }
   Ok(())
 }
+
+/// The formats `--format` names, if it was given.
+fn formats_named(raw: &[String]) -> Result<Option<BTreeSet<Format>>> {
+  if raw.is_empty() {
+    return Ok(None);
+  }
+  luthier_core::formats::parse_list(raw.iter().map(String::as_str))
+    .map(Some)
+    .map_err(Error::InvalidArgument)
+}
+
+/// Whether a question can be asked and answered: a person at a terminal
+/// who did not say `--yes`, and output that is not a JSON document.
+fn can_ask(global: &GlobalArgs) -> bool {
+  !global.yes && !global.json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Asks which of `offered` to take for `name`; an empty answer is all of
+/// them, which is no choice at all.
+fn ask_formats(question: &str, offered: &[String]) -> Result<Option<BTreeSet<Format>>> {
+  let offered_set: BTreeSet<Format> = offered.iter().filter_map(|f| f.parse().ok()).collect();
+  loop {
+    eprint!("{question} ({}) [all]: ", offered.join(", "));
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin()
+      .read_line(&mut line)
+      .map_err(|e| Error::io("read", "stdin", e))?
+      == 0
+    {
+      return Err(Error::Cancelled);
+    }
+    let answer = line.trim();
+    if answer.is_empty() || answer.eq_ignore_ascii_case("all") {
+      return Ok(None);
+    }
+    match luthier_core::formats::parse_list(answer.split_whitespace()) {
+      Ok(chosen) if chosen.is_subset(&offered_set) => return Ok(Some(chosen)),
+      Ok(_) => eprintln!("Choose from {}.", offered.join(", ")),
+      Err(reason) => eprintln!("{reason}."),
+    }
+  }
+}
+
+/// Which formats to install each named package in, for those that offer
+/// more than one and are not already installed as asked.
+fn ask_install_formats(
+  plan: &luthier_core::api::InstallPlan,
+) -> Result<BTreeMap<PackageId, BTreeSet<Format>>> {
+  let mut answers = BTreeMap::new();
+  for step in plan.actionable() {
+    if step.reason != "requested" || step.offered.len() < 2 {
+      continue;
+    }
+    let question = format!("Formats to install {} in", step.name);
+    if let Some(chosen) = ask_formats(&question, &step.offered)? {
+      answers.insert(
+        PackageId::new(&step.id).expect("a plan names valid IDs"),
+        chosen,
+      );
+    }
+  }
+  Ok(answers)
+}
+
+/// Which formats to remove of each package installed in more than one.
+fn ask_removal_formats(
+  plan: &luthier_core::api::RemovalPlan,
+) -> Result<BTreeMap<PackageId, BTreeSet<Format>>> {
+  let mut answers = BTreeMap::new();
+  for target in &plan.packages {
+    if target.formats.len() < 2 {
+      continue;
+    }
+    let question = format!("Formats of {} to remove", target.name);
+    if let Some(chosen) = ask_formats(&question, &target.formats)? {
+      answers.insert(
+        PackageId::new(&target.id).expect("a plan names valid IDs"),
+        chosen,
+      );
+    }
+  }
+  Ok(answers)
+}
+
+/// `luthier formats`: the formats installed when none is asked for.
+fn run_formats(global: &GlobalArgs, command: Option<&FormatsCommand>) -> Result<()> {
+  let storage = Storage::new(home_layout(global)?);
+  let formats = match command.unwrap_or(&FormatsCommand::Show) {
+    FormatsCommand::Show => storage.formats()?,
+    FormatsCommand::Set { formats } => {
+      let chosen = luthier_core::formats::parse_list(formats.iter().map(String::as_str))
+        .map_err(Error::InvalidArgument)?;
+      storage.set_formats(Some(chosen))?
+    }
+    FormatsCommand::Reset => storage.set_formats(None)?,
+  };
+  if global.json {
+    println!("{}", serde_json::json!({ "formats": formats }));
+  } else {
+    match formats {
+      Some(formats) => println!(
+        "Installed when none is asked for: {}",
+        formats
+          .iter()
+          .map(ToString::to_string)
+          .collect::<Vec<_>>()
+          .join(", ")
+      ),
+      None => println!("Installed when none is asked for: every format a package offers"),
+    }
+  }
+  Ok(())
+}
+
+/// Values named on the command line, comma-separated or repeated, each one
+/// a known value of `T`: an unknown category is a typo, not a filter that
+/// silently matches nothing.
+fn parse_values<T>(raw: &[String], what: &str) -> Result<BTreeSet<T>>
+where
+  T: std::str::FromStr + Ord + KnownValues,
+{
+  let mut values = BTreeSet::new();
+  for name in raw
+    .iter()
+    .flat_map(|r| r.split(','))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+  {
+    match name.parse::<T>() {
+      Ok(value) if value.known() => {
+        values.insert(value);
+      }
+      _ => {
+        return Err(Error::InvalidArgument(format!(
+          "unknown {what} {name:?}; known: {}",
+          T::known_list()
+        )));
+      }
+    }
+  }
+  Ok(values)
+}
+
+/// What [`parse_values`] needs of a closed vocabulary.
+trait KnownValues {
+  fn known(&self) -> bool;
+  fn known_list() -> String;
+}
+
+macro_rules! known_values {
+  ($($t:ty),*) => {$(
+    impl KnownValues for $t {
+      fn known(&self) -> bool {
+        self.is_known()
+      }
+      fn known_list() -> String {
+        <$t>::known_values()
+      }
+    }
+  )*};
+}
+known_values!(
+  luthier_manifest::Format,
+  luthier_manifest::Category,
+  luthier_manifest::PackageKind
+);
