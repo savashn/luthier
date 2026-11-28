@@ -66,6 +66,10 @@ pub struct PackageEntry {
   /// A pin the user had applied, reapplied verbatim on import.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub pin: Option<Version>,
+  /// The plugin formats the user chose for it, installed in the same on
+  /// import. Absent when nobody chose: every format it offers.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub formats: Vec<luthier_manifest::Format>,
 }
 
 /// jiff's `Timestamp` has no serde impl that round-trips through TOML's own
@@ -99,6 +103,7 @@ impl EnvFile {
         registry: p.registry.clone(),
         reason: p.reason,
         pin: p.pin.clone(),
+        formats: p.chosen_formats.clone().unwrap_or_default(),
       })
       .collect();
     packages.sort_by(|a, b| a.id.cmp(&b.id));
@@ -112,6 +117,20 @@ impl EnvFile {
       },
       packages,
     }
+  }
+
+  /// The formats the file records per package, as
+  /// [`crate::api::Session::formats`] takes them.
+  pub fn chosen_formats(
+    &self,
+  ) -> std::collections::BTreeMap<PackageId, std::collections::BTreeSet<luthier_manifest::Format>>
+  {
+    self
+      .packages
+      .iter()
+      .filter(|p| !p.formats.is_empty())
+      .map(|p| (p.id.clone(), p.formats.iter().cloned().collect()))
+      .collect()
   }
 
   /// The packages an import should ask for by name.
@@ -196,6 +215,7 @@ mod tests {
 
   fn package(id: &str, version: &str, reason: InstallReason) -> InstalledPackage {
     InstalledPackage {
+      chosen_formats: None,
       id: PackageId::new(id).unwrap(),
       name: id.to_string(),
       version: version.parse().unwrap(),

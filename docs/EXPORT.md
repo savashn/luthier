@@ -48,6 +48,7 @@ pin = "1.2.3"
 | `package.registry` | Where the manifest came from. Informational, and may be left out. |
 | `package.reason` | `explicit` packages are what import asks for by name, and are recorded as explicitly installed even if they were dependencies here; `dependency` entries are recorded so their versions reproduce, and are not roots. With `--prune` a `dependency` entry is recorded as one even if it was installed by name here, since the file then describes the installation. |
 | `package.pin` | A pin the user had applied, reapplied after the install. |
+| `package.formats` | The plugin formats chosen for it, with `--format`, by answering which formats to install, or by removing some. Import installs it in those. Absent when nobody chose, and then the package installs every format it offers, or those `luthier formats set` prefers on the importing machine. |
 
 Packages are sorted by ID, so two exports of the same installation are
 byte-identical and the file diffs cleanly in version control.

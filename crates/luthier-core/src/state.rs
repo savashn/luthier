@@ -93,6 +93,11 @@ pub struct InstalledPackage {
   pub pin: Option<Version>,
   pub installed_at: Timestamp,
   pub formats: Vec<Format>,
+  /// The plugin formats the user chose for it, which an upgrade keeps.
+  /// `None` when nobody chose: it installs whatever each release offers,
+  /// or the configured preference (`formats::FormatSelection`).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub chosen_formats: Option<Vec<Format>>,
   /// The content its manifest declared, if it is a library: what an engine
   /// has to play. Recorded so that `autoremove` and `remove` know what still
   /// needs an engine when the manifest is no longer in any source, or the
@@ -312,6 +317,7 @@ mod tests {
 
   fn package(id: &str, reason: InstallReason, deps: &[&str]) -> InstalledPackage {
     InstalledPackage {
+      chosen_formats: None,
       id: PackageId::new(id).unwrap(),
       name: id.to_owned(),
       version: Version::new(1, 0, 0),

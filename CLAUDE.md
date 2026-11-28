@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 574 tests (15 the GUI's), fully offline
+cargo test --workspace                     # 595 tests (19 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -332,6 +332,22 @@ the crate map keeps that out of `luthier-manifest`.
   0.1 signed it (Ed25519, key compiled in) and briefly used minisign; both
   were removed. Do not reintroduce signing without the user asking — it puts
   a manual step with a secret key into every release.
+- **Formats are chosen per package and kept by choice, not by files.**
+  `formats::FormatSelection` decides what a package installs in: a choice
+  made for it now (`--format`, the answer to the question at a terminal,
+  an export file's `formats`), else the choice recorded in state
+  (`InstalledPackage::chosen_formats`), else `config.json`'s `formats`,
+  else everything it offers. Only an explicit choice is recorded; a package
+  nobody chose for keeps getting every format, new ones included. Whether
+  an installed package is satisfied compares the recorded choice, never
+  its files: a derived release can claim a format its archive lacks, and
+  comparing files would reinstall it on every command. A changed choice at
+  the same version is `Disposition::Reformat`. After any replacement, what
+  the old record had and the new one does not is deleted as `remove`
+  deletes (`superseded_entries`) — before this, an upgrade that renamed a
+  file left the old one behind, unrecorded. `remove --format` takes some
+  formats and keeps the package, with the rest as its choice; formats are
+  told apart by the plugin root an entry sits under.
 - **A plan carries its own refusal** (`InstallPlan::blocked` / `refusal()`).
   A front end raises that rather than calling `install` and letting the
   installer re-derive a verdict from freshly-read state; two derivations can

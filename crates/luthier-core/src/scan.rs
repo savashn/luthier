@@ -436,6 +436,7 @@ mod tests {
     state.packages.insert(
       id.clone(),
       InstalledPackage {
+        chosen_formats: None,
         id: id.clone(),
         name: "Dexed".into(),
         version: Version::new(1, 0, 1),

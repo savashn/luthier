@@ -23,6 +23,7 @@ pub mod download;
 pub mod engine;
 pub mod envfile;
 pub mod error;
+pub mod formats;
 pub mod fsutil;
 pub mod install;
 pub mod layout;

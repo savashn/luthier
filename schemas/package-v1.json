@@ -426,6 +426,13 @@
       "$ref": "#/$defs/PackageId",
       "description": "Immutable identifier. Never contains a version (§5)."
     },
+    "image": {
+      "description": "A picture of the package, such as a screenshot of its interface, for\na front end to show. HTTPS only; never needed to install anything.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "kind": {
       "$ref": "#/$defs/PackageKind",
       "description": "What this package fundamentally is."

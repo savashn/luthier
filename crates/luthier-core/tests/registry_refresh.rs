@@ -143,6 +143,7 @@ async fn one_unreachable_source_does_not_stop_the_others() {
       ),
     ],
     locations: Default::default(),
+    formats: None,
   };
 
   let session = Session::new(client.layout.clone(), config).unwrap();
@@ -170,6 +171,7 @@ async fn a_refresh_that_updated_nothing_at_all_is_an_error() {
       },
     )],
     locations: Default::default(),
+    formats: None,
   };
 
   let session = Session::new(client.layout.clone(), config).unwrap();
@@ -205,6 +207,7 @@ fn reading(
   let config = luthier_core::config::Config {
     registries,
     locations: Default::default(),
+    formats: None,
   };
   luthier_core::api::Session::new(client.layout.clone(), config)
     .unwrap()
@@ -446,6 +449,7 @@ fn installed_from(client: &Client, registry: &str, ids: &[&str]) {
     state.packages.insert(
       id.clone(),
       InstalledPackage {
+        chosen_formats: None,
         name: id.to_string(),
         id,
         version: semver::Version::new(1, 0, 0),

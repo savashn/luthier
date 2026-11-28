@@ -260,6 +260,7 @@ plays = ["drumgizmo"]
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();

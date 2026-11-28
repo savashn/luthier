@@ -60,6 +60,10 @@ pub struct Config {
   /// while none is set.
   #[serde(default, skip_serializing_if = "Locations::is_empty")]
   pub locations: Locations,
+  /// The plugin formats to install when nothing else decides: `luthier
+  /// formats set`. Absent, every format a package offers.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub formats: Option<Vec<luthier_manifest::Format>>,
 }
 
 /// The Open Audio Stack registry, published as static JSON under CC0.
@@ -99,6 +103,7 @@ impl Default for Config {
     Self {
       registries: default_registries(),
       locations: Locations::default(),
+      formats: None,
     }
   }
 }
@@ -181,6 +186,7 @@ pub fn from_path(path: impl Into<PathBuf>) -> Config {
       RegistrySource::Path { path: path.into() },
     )],
     locations: Locations::default(),
+    formats: None,
   }
 }
 
