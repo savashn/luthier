@@ -53,6 +53,11 @@ let
 
   cfg = config.programs.luthier;
   toml = pkgs.formats.toml { };
+  formatType = types.enum [
+    "clap"
+    "vst3"
+    "lv2"
+  ];
 
   packageType = types.coercedTo types.str (id: { inherit id; }) (
     types.submodule {
@@ -71,6 +76,15 @@ let
             the registry no longer offers it. `null` follows the registry:
             installed at the newest version, and upgraded with
             `luthier upgrade`.
+          '';
+        };
+        formats = mkOption {
+          type = types.nullOr (types.listOf formatType);
+          default = null;
+          example = [ "clap" ];
+          description = ''
+            Install the package only in these plugin formats. `null`
+            installs it in `formats`, or in every format it offers.
           '';
         };
       };
@@ -112,6 +126,7 @@ let
         reason = "explicit";
       }
       // optionalAttrs (p.version != null) { inherit (p) version; }
+      // optionalAttrs (p.formats != null) { inherit (p) formats; }
     ) cfg.packages;
   };
 
@@ -137,6 +152,16 @@ let
   applies = cfg.packages != [ ] || cfg.prune;
 
   pluginsDir = cfg.locations.plugins;
+  # Where hosts must look for one format: its own directory, or the one
+  # beneath `plugins`, or nowhere new.
+  formatDir =
+    format:
+    if cfg.locations.${format} != null then
+      cfg.locations.${format}
+    else if pluginsDir != null then
+      "${pluginsDir}/${format}"
+    else
+      null;
 
   # The steps, each through a `luthier` function the caller defines, which
   # returns its status: the activation script warns and goes on, the
@@ -152,6 +177,10 @@ let
   steps = ''
     ${optionalString cfg.update "luthier update || :"}
 
+    ${optionalString (cfg.formats != null) ''
+      luthier formats set ${lib.escapeShellArgs cfg.formats} || :
+    ''}
+
     locations_set=1
     ${concatMapStrings
       (kind: ''
@@ -162,6 +191,9 @@ let
           "cache"
           "libraries"
           "plugins"
+          "clap"
+          "vst3"
+          "lv2"
         ]
       )
     }
@@ -448,13 +480,31 @@ in
         cache = location "downloaded archives";
         libraries = location "sample libraries";
         plugins = location "plugins, in `clap`, `vst3` and `lv2` subdirectories,";
+        clap = location "CLAP plugins, wherever the other formats are,";
+        vst3 = location "VST3 plugins, wherever the other formats are,";
+        lv2 = location "LV2 plugins, wherever the other formats are,";
       };
+
+    formats = mkOption {
+      type = types.nullOr (types.listOf formatType);
+      default = null;
+      example = [
+        "clap"
+        "lv2"
+      ];
+      description = ''
+        The plugin formats a package is installed in when its entry in
+        `packages` names none, as `luthier formats set`. `null` leaves the
+        setting as it is; without one, every format a package offers.
+      '';
+    };
 
     setSearchPath = mkOption {
       type = types.bool;
       default = true;
       description = ''
-        With `locations.plugins` set, export `CLAP_PATH`, `VST3_PATH` and
+        With `locations.plugins`, or a format's own location, set, export
+        `CLAP_PATH`, `VST3_PATH` and
         `LV2_PATH` so hosts find the plugins there, as
         `luthier location search-path` would.
       '';
@@ -468,14 +518,20 @@ in
     # directory is simply put in front. LV2_PATH replaces it, so the places
     # a host would otherwise have looked are listed again — the user's
     # ~/.lv2, the Nix profiles and the conventional system directories.
-    home.sessionVariables = mkIf (pluginsDir != null && cfg.setSearchPath) {
-      CLAP_PATH = "${pluginsDir}/clap\${CLAP_PATH:+:$CLAP_PATH}";
-      VST3_PATH = "${pluginsDir}/vst3\${VST3_PATH:+:$VST3_PATH}";
-      LV2_PATH = lib.concatStringsSep ":" [
-        "${pluginsDir}/lv2"
-        "\${LV2_PATH:-$HOME/.lv2:$HOME/.nix-profile/lib/lv2:/etc/profiles/per-user/$USER/lib/lv2:/run/current-system/sw/lib/lv2:/usr/lib/lv2:/usr/local/lib/lv2}"
-      ];
-    };
+    home.sessionVariables = mkIf cfg.setSearchPath (
+      optionalAttrs (formatDir "clap" != null) {
+        CLAP_PATH = "${formatDir "clap"}\${CLAP_PATH:+:$CLAP_PATH}";
+      }
+      // optionalAttrs (formatDir "vst3" != null) {
+        VST3_PATH = "${formatDir "vst3"}\${VST3_PATH:+:$VST3_PATH}";
+      }
+      // optionalAttrs (formatDir "lv2" != null) {
+        LV2_PATH = lib.concatStringsSep ":" [
+          "${formatDir "lv2"}"
+          "\${LV2_PATH:-$HOME/.lv2:$HOME/.nix-profile/lib/lv2:/etc/profiles/per-user/$USER/lib/lv2:/run/current-system/sw/lib/lv2:/usr/lib/lv2:/usr/local/lib/lv2}"
+        ];
+      }
+    );
 
     home.activation =
       if background then
