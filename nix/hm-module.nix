@@ -87,6 +87,18 @@ let
             installs it in `formats`, or in every format it offers.
           '';
         };
+        pin = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            `true` pins the package, as `luthier pin`: `luthier upgrade`, and
+            Upgrade all in the desktop app, leave it where it is and say so.
+            It is pinned at `version`, or without one at the version
+            installed. `false` unpins it, as `luthier unpin`. `null` leaves
+            the pin as it is, including one made by hand or in the desktop
+            app.
+          '';
+        };
       };
     }
   );
@@ -127,6 +139,7 @@ let
       }
       // optionalAttrs (p.version != null) { inherit (p) version; }
       // optionalAttrs (p.formats != null) { inherit (p) formats; }
+      // optionalAttrs (p.pin == true && p.version != null) { pin = p.version; }
     ) cfg.packages;
   };
 
@@ -151,12 +164,15 @@ let
   # everything; without prune it would ask for nothing and change nothing.
   applies = cfg.packages != [ ] || cfg.prune;
 
-  pluginsDir = cfg.locations.plugins;
+  # A location as a directory: `null` (left alone) and `"default"` (put
+  # back) name none the module knows of.
+  chosenDir = value: if value == null || value == "default" then null else value;
+  pluginsDir = chosenDir cfg.locations.plugins;
   # Where hosts must look for one format: its own directory, or the one
   # beneath `plugins`, or nowhere new.
   formatDir =
     format:
-    if cfg.locations.${format} != null then
+    if chosenDir cfg.locations.${format} != null then
       cfg.locations.${format}
     else if pluginsDir != null then
       "${pluginsDir}/${format}"
@@ -174,17 +190,37 @@ let
   # directory used before — the home disk, on a first run — which is what
   # refusing to create a location exists to prevent. Every step is part of
   # an `||` or an `if`, since activation runs under `set -e`.
+  # A pin at a declared version travels in the export file; the others are
+  # set once the import has installed what they name.
+  pinSteps = concatMapStrings (
+    p:
+    if p.pin == true && p.version == null then
+      "luthier pin ${escapeShellArg p.id} || :\n"
+    else if p.pin == false then
+      "luthier unpin ${escapeShellArg p.id} || :\n"
+    else
+      ""
+  ) cfg.packages;
+
   steps = ''
     ${optionalString cfg.update "luthier update || :"}
 
-    ${optionalString (cfg.formats != null) ''
+    ${optionalString (cfg.formats == "all") ''
+      luthier formats reset || :
+    ''}
+    ${optionalString (builtins.isList cfg.formats) ''
       luthier formats set ${lib.escapeShellArgs cfg.formats} || :
     ''}
 
     locations_set=1
     ${concatMapStrings
       (kind: ''
-        luthier location set ${kind} ${escapeShellArg cfg.locations.${kind}} || locations_set=0
+        luthier location ${
+          if cfg.locations.${kind} == "default" then
+            "reset ${kind}"
+          else
+            "set ${kind} ${escapeShellArg cfg.locations.${kind}}"
+        } || locations_set=0
       '')
       (
         builtins.filter (kind: cfg.locations.${kind} != null) [
@@ -201,6 +237,7 @@ let
     ${optionalString applies ''
       if [ "$locations_set" = 1 ]; then
         luthier import --keep-going ${declared}${pruneFlag} || :
+        ${pinSteps}
       else
         echo "luthier: a location could not be set, so nothing is imported" >&2
       fi
@@ -387,12 +424,12 @@ in
       description = "The luthier package to install and to apply the declaration with.";
     };
 
-    desktopApp = {
-      enable = mkEnableOption "the desktop app, `luthier-gui`, beside the command line";
+    gui = {
+      enable = mkEnableOption "the desktop app, `luthier-gui`, listed in the menu as Luthier, beside the command line";
       package = mkOption {
         type = types.package;
         default = pkgs.callPackage ./gui.nix { luthier-cli = cfg.package; };
-        defaultText = literalExpression "luthier's desktop app, around `package`";
+        defaultText = literalExpression "the desktop app built from this flake, around `package`";
         description = "The desktop app to install. It carries the command line as well.";
       };
     };
@@ -480,7 +517,9 @@ in
               Keep ${what} in this directory instead of the default, for
               instance on another disk. It must already exist: Luthier never
               creates it, so an unmounted disk is noticed instead of filled
-              underneath. `null` leaves the setting as it is. Moving a
+              underneath. `null` leaves the setting as it is, including one
+              made with `luthier location set` or the desktop app;
+              `"default"` puts it back where it is by default. Moving a
               location that packages are installed in is refused until they
               are removed.
             '';
@@ -496,7 +535,7 @@ in
       };
 
     formats = mkOption {
-      type = types.nullOr (types.listOf formatType);
+      type = types.nullOr (types.either (types.enum [ "all" ]) (types.listOf formatType));
       default = null;
       example = [
         "clap"
@@ -504,8 +543,10 @@ in
       ];
       description = ''
         The plugin formats a package is installed in when its entry in
-        `packages` names none, as `luthier formats set`. `null` leaves the
-        setting as it is; without one, every format a package offers.
+        `packages` names none, as `luthier formats set`. `"all"` is every
+        format a package offers, as `luthier formats reset`. `null` leaves
+        the setting as it is, including one made by hand or in the desktop
+        app.
       '';
     };
 
@@ -524,7 +565,7 @@ in
   config = mkIf cfg.enable {
     # The desktop app carries the command line, so it replaces it here
     # rather than colliding with it.
-    home.packages = [ (if cfg.desktopApp.enable then cfg.desktopApp.package else cfg.package) ];
+    home.packages = [ (if cfg.gui.enable then cfg.gui.package else cfg.package) ];
 
     # CLAP_PATH and VST3_PATH add to a host's own search path, so the
     # directory is simply put in front. LV2_PATH replaces it, so the places

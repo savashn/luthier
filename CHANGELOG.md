@@ -24,7 +24,8 @@ about.
   and cannot `upgrade --self` past this release; install it once by hand. The
   .deb and .rpm of `luthier-cli` replace the old `luthier` package. The flake
   has `luthier-cli` and `luthier` (the default), and the Home Manager module
-  `desktopApp.enable`.
+  `gui.enable`, `pin = true` or `false` per package to pin or unpin it, and
+  `"default"` and `"all"` to put a location or the format preference back.
 - A packaged `luthier upgrade --self` updates the desktop app in the same run
   when it is installed.
 
