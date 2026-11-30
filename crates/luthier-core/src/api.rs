@@ -1727,13 +1727,18 @@ impl Session {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
     let state = crate::state::load(&self.layout)?;
     let mut packages = Vec::new();
-    let stranded = self.stranded_by_removing(ids, &state);
+    // Only what goes entirely strands anything: a package that keeps some
+    // formats keeps playing, as `remove` finds again.
+    let mut full = Vec::new();
 
     for id in ids {
       let installed = state
         .get(id)
         .ok_or_else(|| Error::State(StateError::NotInstalled { id: id.clone() }))?;
       let partial = self.removing_formats(installed)?;
+      if partial.is_none() {
+        full.push(id.clone());
+      }
       // Taking some formats leaves the package for whatever needs it.
       let dependents: Vec<PackageId> = if partial.is_some() {
         Vec::new()
@@ -1771,6 +1776,7 @@ impl Session {
       });
     }
 
+    let stranded = self.stranded_by_removing(&full, &state);
     Ok(RemovalPlan {
       packages,
       stranded,

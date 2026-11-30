@@ -4855,6 +4855,39 @@ fn a_release_nobody_narrowed_installs_a_format_its_source_did_not_claim() {
 }
 
 #[test]
+fn taking_a_format_from_an_engine_warns_of_no_content_left_silent() {
+  let fixture = Fixture::new();
+  let kit = fixture.make_library_artifact("Kit");
+  fixture.add_library("kit", "1.0.0", "Kit", &kit);
+  let path = fixture.registry().join("plugins/kit.toml");
+  let text = std::fs::read_to_string(&path).unwrap().replace(
+    "kind = \"library\"",
+    "kind = \"library\"\ncontent = [\"drumgizmo\"]",
+  );
+  std::fs::write(&path, text).unwrap();
+  let engine = fixture.make_artifact("Drumcraker");
+  fixture.add_plugin("drumcraker", "1.3.4", &engine, &[]);
+  std::fs::write(
+    fixture.registry().join("engines.toml"),
+    "schema = 1\n\n[[engine]]\npackage = \"drumcraker\"\nplays = [\"drumgizmo\"]\n",
+  )
+  .unwrap();
+  run_ok(fixture.luthier().args(["install", "kit", "drumcraker"]));
+
+  let output = fixture
+    .luthier()
+    .args(["remove", "drumcraker", "--format", "vst3"])
+    .output()
+    .unwrap();
+  let text = format!(
+    "{}{}",
+    stdout_of(&output),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(output.status.success(), "{text}");
+  assert!(!text.contains("nothing to play"), "{text}");
+}
+#[test]
 fn keep_going_fails_only_the_package_whose_formats_are_gone() {
   let fixture = Fixture::new();
   let synth = fixture.make_artifact("Testsynth");
