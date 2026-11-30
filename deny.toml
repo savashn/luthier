@@ -21,7 +21,20 @@ all-features = true
 # Every advisory fails, unmaintained and unsound ones included. An exception
 # goes in `ignore` with the advisory ID and the reason it does not apply.
 unmaintained = "all"
-ignore = []
+# Each of these is unmaintained, not a vulnerability, and reached only
+# through Slint in the desktop app (`luthier-gui`); nothing the command line
+# links pulls any of them in. Slint 1.19 still depends on every one, so
+# there is no version to move to. Drop an entry once Slint stops needing it:
+# cargo-deny then reports the ignore as matching nothing.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono: through i-slint-core, desktop app only" },
+  { id = "RUSTSEC-2024-0436", reason = "paste: a proc-macro of rav1e, under image's AVIF encoder in i-slint-core, desktop app only" },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils: through spin_on in slint-macros and slint-build, desktop app only" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: through ab_glyph in winit's sctk-adwaita, desktop app only" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: through zbus 5 in i-slint-backend-winit and AccessKit, desktop app only" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: through zbus 5 in i-slint-backend-winit and AccessKit, desktop app only" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: through zbus 5 in i-slint-backend-winit and AccessKit, desktop app only" },
+]
 
 [licenses]
 # Everything here is compatible with LGPL-2.1-or-later *as distributed*.
