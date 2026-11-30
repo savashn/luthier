@@ -17,7 +17,7 @@ use luthier_core::api::{
 };
 use luthier_core::download::Progress;
 use luthier_core::layout::LocationKind;
-use luthier_core::{Config, Layout, Result, Session};
+use luthier_core::{Layout, Result, Session};
 use luthier_manifest::Format;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -644,24 +644,13 @@ fn settings(options: &Options, request: Request) -> Answer {
   }
 }
 
-/// A session as `luthier` builds one for the same flags.
-///
-/// This repeats `build_session` in luthier-cli, which a second front end
-/// shows belongs in `luthier_core::api`; moving it is outside a prototype.
+/// A session as `luthier` opens one for the same flags.
 fn session(options: &Options) -> Result<Session> {
   let layout = match &options.root {
     Some(root) => Layout::rooted_seeing_the_machine(root),
     None => Layout::from_env()?,
   };
-  let layout = Config::located(layout)?;
-  let config = match &options.registry_path {
-    Some(path) => Config {
-      formats: Config::load(&layout)?.formats,
-      ..luthier_core::config::from_path(path)
-    },
-    None => Config::load(&layout)?,
-  };
-  Ok(Session::new(layout, config)?.offline(options.offline))
+  Ok(Session::open(layout, options.registry_path.as_deref())?.offline(options.offline))
 }
 
 async fn startup(options: &Options) -> Answer {

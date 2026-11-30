@@ -234,6 +234,22 @@ pub struct Session {
 }
 
 impl Session {
+  /// A session on `layout`, with its locations applied, as a front end
+  /// opens one: reading the configured sources, or under `registry_path`
+  /// that directory alone. Which formats to install is the user's
+  /// preference whatever is being read, so it is kept either way.
+  pub fn open(layout: Layout, registry_path: Option<&Path>) -> Result<Self> {
+    let layout = Config::located(layout)?;
+    let config = match registry_path {
+      Some(path) => Config {
+        formats: Config::load(&layout)?.formats,
+        ..crate::config::from_path(path)
+      },
+      None => Config::load(&layout)?,
+    };
+    Self::new(layout, config)
+  }
+
   pub fn new(layout: Layout, config: Config) -> Result<Self> {
     let target = Target::host().ok_or_else(|| {
       Error::InvalidArgument(format!(

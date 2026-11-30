@@ -10,11 +10,11 @@ mod render;
 
 use args::{CacheCommand, Cli, Command, FormatsCommand, GlobalArgs, LocationCommand};
 use clap::Parser;
+use luthier_core::Layout;
 use luthier_core::api::{Prepare, Session, Storage};
 use luthier_core::envfile::EnvFile;
 use luthier_core::error::{Error, ExitCode, Result};
 use luthier_core::layout::LocationKind;
-use luthier_core::{Config, Layout};
 use luthier_manifest::{Format, PackageId};
 use progress::{BarProgress, Display};
 use render::Reporter;
@@ -134,23 +134,9 @@ fn home_layout(global: &GlobalArgs) -> Result<Layout> {
   })
 }
 
-/// The layout with the locations the configuration names applied.
-fn build_layout(global: &GlobalArgs) -> Result<Layout> {
-  Config::located(home_layout(global)?)
-}
-
 fn build_session(global: &GlobalArgs) -> Result<Session> {
-  let layout = build_layout(global)?;
-  let config = match &global.registry_path {
-    // Other sources, the same preferences: which formats to install is
-    // the user's, whatever is being read.
-    Some(path) => Config {
-      formats: Config::load(&layout)?.formats,
-      ..luthier_core::config::from_path(path)
-    },
-    None => Config::load(&layout)?,
-  };
-  let mut session = Session::new(layout, config)?.offline(global.offline);
+  let mut session =
+    Session::open(home_layout(global)?, global.registry_path.as_deref())?.offline(global.offline);
   if let Some(url) = &global.releases_api {
     session = session.releases_api(url)?;
   }
