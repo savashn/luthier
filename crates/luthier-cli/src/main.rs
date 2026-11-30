@@ -746,12 +746,16 @@ fn can_ask(global: &GlobalArgs) -> bool {
   !global.yes && !global.json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-/// Asks which of `offered` to take for `name`; an empty answer is all of
-/// them, which is no choice at all.
-fn ask_formats(question: &str, offered: &[String]) -> Result<Option<BTreeSet<Format>>> {
+/// Asks which of `offered` to take; an empty answer is `default`, what is
+/// shown in brackets, and is `None`. `all` is every one of `offered`.
+fn ask_formats(
+  question: &str,
+  offered: &[String],
+  default: &str,
+) -> Result<Option<BTreeSet<Format>>> {
   let offered_set: BTreeSet<Format> = offered.iter().filter_map(|f| f.parse().ok()).collect();
   loop {
-    eprint!("{question} ({}) [all]: ", offered.join(", "));
+    eprint!("{question} ({}) [{default}]: ", offered.join(", "));
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     if std::io::stdin()
@@ -762,8 +766,11 @@ fn ask_formats(question: &str, offered: &[String]) -> Result<Option<BTreeSet<For
       return Err(Error::Cancelled);
     }
     let answer = line.trim();
-    if answer.is_empty() || answer.eq_ignore_ascii_case("all") {
+    if answer.is_empty() {
       return Ok(None);
+    }
+    if answer.eq_ignore_ascii_case("all") {
+      return Ok(Some(offered_set));
     }
     match luthier_core::formats::parse_list(answer.split_whitespace()) {
       Ok(chosen) if chosen.is_subset(&offered_set) => return Ok(Some(chosen)),
@@ -771,6 +778,15 @@ fn ask_formats(question: &str, offered: &[String]) -> Result<Option<BTreeSet<For
       Err(reason) => eprintln!("{reason}."),
     }
   }
+}
+
+/// The plugin formats among `names`.
+fn plugin_formats(names: &[String]) -> BTreeSet<Format> {
+  names
+    .iter()
+    .filter_map(|name| name.parse::<Format>().ok())
+    .filter(luthier_core::formats::is_choosable)
+    .collect()
 }
 
 /// Which formats to install each named package in, for those that offer
@@ -784,7 +800,21 @@ fn ask_install_formats(
       continue;
     }
     let question = format!("Formats to install {} in", step.name);
-    if let Some(chosen) = ask_formats(&question, &step.offered)? {
+    let offered = plugin_formats(&step.offered);
+    // What the plan installs it in with nothing chosen, which an empty
+    // answer keeps.
+    let shown = plugin_formats(&step.formats);
+    let default = shown
+      .iter()
+      .map(ToString::to_string)
+      .collect::<Vec<_>>()
+      .join(", ");
+    let Some(answer) = ask_formats(&question, &step.offered, &default)? else {
+      continue;
+    };
+    if let luthier_core::formats::Ticked::Install(Some(chosen)) =
+      luthier_core::formats::from_ticks(&offered, &BTreeSet::new(), &shown, &answer)
+    {
       answers.insert(
         PackageId::new(&step.id).expect("a plan names valid IDs"),
         chosen,
@@ -804,7 +834,7 @@ fn ask_removal_formats(
       continue;
     }
     let question = format!("Formats of {} to remove", target.name);
-    if let Some(chosen) = ask_formats(&question, &target.formats)? {
+    if let Some(chosen) = ask_formats(&question, &target.formats, "all")? {
       answers.insert(
         PackageId::new(&target.id).expect("a plan names valid IDs"),
         chosen,

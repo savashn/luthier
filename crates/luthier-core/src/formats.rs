@@ -218,6 +218,68 @@ impl Effective {
   }
 }
 
+/// What a front end shows as chosen for a package before anyone touches
+/// it, of the plugin formats it `offered`: what it is `installed` in, else
+/// what the `preference` takes of it, else all of it — what an install
+/// with nothing chosen would do.
+pub fn shown(
+  offered: &BTreeSet<Format>,
+  installed: &BTreeSet<Format>,
+  preference: Option<&BTreeSet<Format>>,
+) -> BTreeSet<Format> {
+  if !installed.is_empty() {
+    return installed.clone();
+  }
+  match preference {
+    Some(preference) if !offered.is_disjoint(preference) => {
+      offered.intersection(preference).cloned().collect()
+    }
+    _ => offered.clone(),
+  }
+}
+
+/// What ticking formats for a package asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ticked {
+  /// Nothing ticked of a package that offers more than one: nothing to do.
+  Nothing,
+  /// An install, in these formats, or with `None` in what nobody chose —
+  /// what was shown, kept as it is.
+  Install(Option<BTreeSet<Format>>),
+  /// A removal of these formats, the package staying in the rest.
+  Remove(BTreeSet<Format>),
+}
+
+/// What `ticked` asks for of a package that offers the plugin formats
+/// `offered`, is `installed` in those, and was shown with `shown` ticked
+/// ([`shown`]).
+///
+/// Taking some of what it has away is a removal of those. Leaving what was
+/// shown is no choice, so a package nobody chose for stays that way.
+/// Ticking everything it offers is every format ([`every`]), which wins
+/// over a choice kept and over the preference, as the boxes say.
+pub fn from_ticks(
+  offered: &BTreeSet<Format>,
+  installed: &BTreeSet<Format>,
+  shown: &BTreeSet<Format>,
+  ticked: &BTreeSet<Format>,
+) -> Ticked {
+  let ticked: BTreeSet<Format> = ticked.intersection(offered).cloned().collect();
+  if offered.len() > 1 && ticked.is_empty() {
+    return Ticked::Nothing;
+  }
+  if !installed.is_empty() && ticked.is_subset(installed) && &ticked != installed {
+    return Ticked::Remove(installed.difference(&ticked).cloned().collect());
+  }
+  if offered.len() <= 1 || &ticked == shown {
+    return Ticked::Install(None);
+  }
+  if &ticked == offered {
+    return Ticked::Install(Some(every()));
+  }
+  Ticked::Install(Some(ticked))
+}
+
 /// Parses a list such as `clap,vst3` or `["clap", "lv2"]`'s items, refusing
 /// anything that is not a plugin format.
 pub fn parse_list<'a>(
@@ -561,6 +623,107 @@ mod tests {
       .unwrap();
     assert!(effective.installs(&Format::Library));
   }
+
+  #[test]
+  fn shown_is_what_is_installed_when_anything_is() {
+    assert_eq!(
+      shown(
+        &set(&ALL),
+        &set(&[Format::Lv2]),
+        Some(&set(&[Format::Clap]))
+      ),
+      set(&[Format::Lv2])
+    );
+  }
+
+  #[test]
+  fn shown_is_the_preference_of_what_is_offered() {
+    assert_eq!(
+      shown(
+        &set(&[Format::Clap, Format::Vst3]),
+        &BTreeSet::new(),
+        Some(&set(&[Format::Clap, Format::Lv2]))
+      ),
+      set(&[Format::Clap])
+    );
+  }
+
+  #[test]
+  fn shown_is_everything_offered_with_no_preference_or_none_offered() {
+    let offered = set(&[Format::Clap, Format::Vst3]);
+    assert_eq!(shown(&offered, &BTreeSet::new(), None), offered);
+    assert_eq!(
+      shown(&offered, &BTreeSet::new(), Some(&set(&[Format::Lv2]))),
+      offered
+    );
+  }
+
+  #[test]
+  fn nothing_ticked_of_several_asks_for_nothing() {
+    let offered = set(&ALL);
+    assert_eq!(
+      from_ticks(&offered, &BTreeSet::new(), &offered, &BTreeSet::new()),
+      Ticked::Nothing
+    );
+  }
+
+  #[test]
+  fn ticks_left_as_shown_are_no_choice() {
+    let offered = set(&ALL);
+    let shown = set(&[Format::Clap]);
+    assert_eq!(
+      from_ticks(&offered, &BTreeSet::new(), &shown, &shown),
+      Ticked::Install(None)
+    );
+  }
+
+  #[test]
+  fn one_format_offered_is_never_a_choice() {
+    let offered = set(&[Format::Clap]);
+    assert_eq!(
+      from_ticks(&offered, &BTreeSet::new(), &offered, &BTreeSet::new()),
+      Ticked::Install(None)
+    );
+  }
+
+  #[test]
+  fn ticking_everything_offered_is_every_format() {
+    let offered = set(&[Format::Clap, Format::Vst3]);
+    let installed = set(&[Format::Clap]);
+    assert_eq!(
+      from_ticks(&offered, &installed, &installed, &offered),
+      Ticked::Install(Some(every()))
+    );
+  }
+
+  #[test]
+  fn unticking_some_of_what_is_installed_removes_those() {
+    let offered = set(&ALL);
+    assert_eq!(
+      from_ticks(&offered, &offered, &offered, &set(&[Format::Clap])),
+      Ticked::Remove(set(&[Format::Vst3, Format::Lv2]))
+    );
+  }
+
+  #[test]
+  fn ticking_some_not_installed_installs_exactly_those() {
+    let offered = set(&ALL);
+    let installed = set(&[Format::Clap]);
+    assert_eq!(
+      from_ticks(&offered, &installed, &installed, &set(&[Format::Vst3])),
+      Ticked::Install(Some(set(&[Format::Vst3])))
+    );
+  }
+
+  #[test]
+  fn a_tick_for_a_format_not_offered_counts_for_nothing() {
+    let offered = set(&[Format::Clap, Format::Vst3]);
+    assert_eq!(
+      from_ticks(&offered, &BTreeSet::new(), &offered, &set(&[Format::Lv2])),
+      Ticked::Nothing
+    );
+  }
+
   #[test]
   fn plugin_formats_are_parsed_and_anything_else_refused() {
     assert_eq!(parse_list(["clap,vst3", "lv2"]), Ok(set(&ALL)));

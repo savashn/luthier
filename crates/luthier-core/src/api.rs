@@ -600,6 +600,17 @@ impl Session {
     let manifest = &entry.manifest;
     let state = crate::state::load(&self.layout)?;
     let installed = state.get(id);
+    let plugins = |formats: &mut dyn Iterator<Item = &Format>| -> BTreeSet<Format> {
+      formats
+        .filter(|f| crate::formats::is_choosable(f))
+        .cloned()
+        .collect()
+    };
+    let shown_formats = crate::formats::shown(
+      &plugins(&mut entry.formats_for(&self.target).iter()),
+      &plugins(&mut installed.iter().flat_map(|p| p.formats.iter())),
+      self.formats.preference.as_ref(),
+    );
 
     Ok(PackageInfo {
       id: manifest.id.to_string(),
@@ -632,6 +643,7 @@ impl Session {
       installed_formats: installed
         .map(|p| p.formats.iter().map(ToString::to_string).collect())
         .unwrap_or_default(),
+      shown_formats: shown_formats.iter().map(ToString::to_string).collect(),
       files: installed
         .map(|p| {
           p.files
@@ -3623,6 +3635,10 @@ pub struct PackageInfo {
   pub installed_version: Option<String>,
   /// The formats it is installed in, when it is.
   pub installed_formats: Vec<String>,
+  /// The plugin formats a front end shows as chosen
+  /// ([`crate::formats::shown`]), to hand back with what the user ticked
+  /// to [`crate::formats::from_ticks`].
+  pub shown_formats: Vec<String>,
   /// Where Luthier put it: one path per file or bundle it installed. Empty
   /// when it is not installed. Sample libraries live in a hidden directory,
   /// and this is how a user finds the folder to open in a player.

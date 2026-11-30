@@ -10,6 +10,7 @@ use clap::Parser;
 use luthier_core::api::{
   AvailableUpdate, InstalledSummary, PackageInfo, SearchFilter, SearchResult,
 };
+use luthier_core::formats::Ticked;
 use luthier_core::layout::LocationKind;
 use luthier_manifest::Format;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -71,6 +72,8 @@ struct Selected {
   offered: BTreeSet<Format>,
   /// Plugin formats it is installed in; empty when it is not installed.
   installed: BTreeSet<Format>,
+  /// Plugin formats ticked when it was shown, before anyone touched them.
+  shown: BTreeSet<Format>,
   is_installed: bool,
 }
 
@@ -399,31 +402,25 @@ fn ticked(ui: &AppWindow, selected: &Selected) -> BTreeSet<Format> {
   .collect()
 }
 
-/// Install, or with the package installed apply the formats ticked: taking
-/// some away is a removal of those, adding any is an install in exactly
-/// the ticked ones. Core plans either; this only says which was asked.
+/// Install, or with the package installed apply the formats ticked. What
+/// the ticks ask for is core's to say (`formats::from_ticks`); this asks
+/// for the plan.
 fn request_install(ui: &AppWindow, front: &Front) {
   let selected = front.selected();
   if selected.id.is_empty() {
     return;
   }
   let ticks = ticked(ui, &selected);
-  if selected.offered.len() > 1 && ticks.is_empty() {
-    set_status(ui, front, "Tick at least one format");
-    return;
+  match luthier_core::formats::from_ticks(
+    &selected.offered,
+    &selected.installed,
+    &selected.shown,
+    &ticks,
+  ) {
+    Ticked::Nothing => set_status(ui, front, "Tick at least one format"),
+    Ticked::Remove(taking) => ask_plan(ui, front, Action::Remove, &selected, Some(taking)),
+    Ticked::Install(formats) => ask_plan(ui, front, Action::Install, &selected, formats),
   }
-  if selected.is_installed
-    && !selected.installed.is_empty()
-    && ticks.is_subset(&selected.installed)
-    && ticks != selected.installed
-  {
-    let taking = selected.installed.difference(&ticks).cloned().collect();
-    return ask_plan(ui, front, Action::Remove, &selected, Some(taking));
-  }
-  // Every format offered ticked is no choice at all: the package keeps
-  // getting whatever it offers, as the CLI without `--format`.
-  let formats = (selected.offered.len() > 1 && ticks != selected.offered).then_some(ticks);
-  ask_plan(ui, front, Action::Install, &selected, formats);
 }
 
 fn ask_plan(
@@ -543,17 +540,14 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo) {
     name: info.name.clone(),
     offered: plugin_formats(&info.formats),
     installed: plugin_formats(&info.installed_formats),
+    shown: plugin_formats(&info.shown_formats),
     is_installed: info.installed_version.is_some(),
   };
   ui.set_offers_clap(selected.offered.contains(&Format::Clap));
   ui.set_offers_vst3(selected.offered.contains(&Format::Vst3));
   ui.set_offers_lv2(selected.offered.contains(&Format::Lv2));
-  // Ticked: what it has, or everything it offers.
-  let ticks = if selected.installed.is_empty() {
-    &selected.offered
-  } else {
-    &selected.installed
-  };
+  // Ticked: what installing it with nothing chosen would do.
+  let ticks = &selected.shown;
   ui.set_tick_clap(ticks.contains(&Format::Clap));
   ui.set_tick_vst3(ticks.contains(&Format::Vst3));
   ui.set_tick_lv2(ticks.contains(&Format::Lv2));
