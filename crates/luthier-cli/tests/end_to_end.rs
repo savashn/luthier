@@ -4996,3 +4996,17 @@ fn an_empty_formats_list_in_a_file_drops_the_choice_made_by_hand() {
   let exported = run_ok(fixture.luthier().arg("export"));
   assert!(!exported.contains("formats"), "{exported}");
 }
+
+#[test]
+fn pictures_kept_in_the_cache_are_listed_and_cleaned() {
+  let fixture = Fixture::new();
+  let images = fixture.root().join("cache/luthier/images");
+  std::fs::create_dir_all(&images).unwrap();
+  std::fs::write(images.join("0123abcd.png"), b"\x89PNG\r\n\x1a\nbytes").unwrap();
+
+  let listed = run_ok(fixture.luthier().args(["cache", "list"]));
+  assert!(listed.contains("picture"), "{listed}");
+  let cleaned = run_ok(fixture.luthier().args(["cache", "clean"]));
+  assert!(cleaned.contains("Removed 1 file"), "{cleaned}");
+  assert!(!images.join("0123abcd.png").exists());
+}

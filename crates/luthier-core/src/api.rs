@@ -2601,9 +2601,7 @@ impl Session {
     }
 
     let dir = self.layout.artifact_cache_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-      return Ok(Vec::new());
-    };
+    let entries = std::fs::read_dir(&dir).into_iter().flatten();
 
     let mut out = Vec::new();
     for entry in entries.flatten() {
@@ -2634,7 +2632,32 @@ impl Session {
         } else {
           wanted.get(&digest).cloned().unwrap_or_default()
         },
+        picture: false,
       });
+    }
+    // Packages' pictures, which no package holds: shown, never installed,
+    // and fetched again when next shown.
+    if let Ok(pictures) = std::fs::read_dir(self.layout.image_cache_dir()) {
+      for entry in pictures.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+          continue;
+        };
+        if !metadata.is_file() {
+          continue;
+        }
+        let path = entry.path();
+        out.push(CacheEntry {
+          sha256: path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+          path,
+          bytes: metadata.len(),
+          partial: false,
+          used_by: Vec::new(),
+          picture: true,
+        });
+      }
     }
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.sha256.cmp(&b.sha256)));
     Ok(out)
@@ -3951,6 +3974,10 @@ pub struct CacheEntry {
   pub partial: bool,
   /// Installed packages that recorded this digest. Empty means nothing wants it.
   pub used_by: Vec<String>,
+  /// A package's picture, named by the digest of its URL, which nothing
+  /// holds.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub picture: bool,
 }
 
 /// What `clean_cache` removed, or would have.

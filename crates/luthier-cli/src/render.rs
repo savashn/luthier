@@ -956,6 +956,8 @@ impl Reporter {
     for entry in entries {
       let state = if entry.partial {
         "partial"
+      } else if entry.picture {
+        "picture"
       } else if entry.used_by.is_empty() {
         "unused"
       } else {
