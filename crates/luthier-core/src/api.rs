@@ -1836,8 +1836,16 @@ impl Session {
       .filter(|f| crate::formats::is_choosable(f))
       .cloned()
       .collect();
+    // Formats were named for a package that has none to take, a library or
+    // a pack: removing all of it is not what was asked.
+    if has.is_empty() {
+      return Err(Error::InvalidArgument(format!(
+        "{} is installed in no plugin format, so none can be taken from it; remove it whole",
+        installed.id
+      )));
+    }
     let taking: BTreeSet<Format> = has.intersection(chosen).cloned().collect();
-    if taking.is_empty() && !has.is_empty() {
+    if taking.is_empty() {
       return Err(Error::InvalidArgument(format!(
         "{} is not installed as {}; it is installed as {}",
         installed.id,

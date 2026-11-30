@@ -4855,6 +4855,27 @@ fn a_release_nobody_narrowed_installs_a_format_its_source_did_not_claim() {
 }
 
 #[test]
+fn remove_with_a_format_refuses_a_package_that_has_none() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  let kit = fixture.make_library_artifact("Kit");
+  fixture.add_library("kit", "1.0.0", "Kit", &kit);
+  run_ok(fixture.luthier().args(["install", "testsynth", "kit"]));
+
+  let output = fixture
+    .luthier()
+    .args(["remove", "testsynth", "kit", "--format", "vst3"])
+    .output()
+    .unwrap();
+  assert!(!output.status.success(), "{}", stdout_of(&output));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("kit is installed in no plugin format"));
+  // Refused before anything was deleted.
+  assert_eq!(installed(&fixture), ["kit", "testsynth"]);
+  assert_eq!(installed_formats(&fixture), (true, true));
+}
+
+#[test]
 fn taking_a_format_from_an_engine_warns_of_no_content_left_silent() {
   let fixture = Fixture::new();
   let kit = fixture.make_library_artifact("Kit");
