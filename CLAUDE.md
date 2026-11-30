@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 601 tests (23 the GUI's), fully offline
+cargo test --workspace                     # 647 tests (23 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -348,7 +348,18 @@ the crate map keeps that out of `luthier-manifest`.
   deletes (`superseded_entries`) — before this, an upgrade that renamed a
   file left the old one behind, unrecorded. `remove --format` takes some
   formats and keeps the package, with the rest as its choice; formats are
-  told apart by the plugin root an entry sits under.
+  told apart by the plugin root an entry sits under. A choice of every
+  plugin format (`formats::every`, what "all" and every box ticked send)
+  is recorded as such, so it wins over the preference and takes new
+  formats; an export file's `formats = []` drops a recorded choice, which
+  is what the Home Manager module writes for `null`. Rules are filtered
+  only where something narrowed the formats (`Effective::keep`): a
+  package nobody narrowed installs everything its archive holds, claimed
+  or not. What ticks and answers ask for is decided in
+  `formats::from_ticks`, never in a front end. A change of formats is
+  refused over local changes, as an upgrade is (`local_changes`), and
+  under `--keep-going` a choice that matches nothing fails that package
+  at install (`FormatSelection::lenient`), not the resolution.
 - **A plan carries its own refusal** (`InstallPlan::blocked` / `refusal()`).
   A front end raises that rather than calling `install` and letting the
   installer re-derive a verdict from freshly-read state; two derivations can
