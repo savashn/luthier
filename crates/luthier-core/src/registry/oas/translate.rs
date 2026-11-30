@@ -477,6 +477,16 @@ fn artifacts_for_file(file: &OasFile) -> Result<Vec<Artifact>, String> {
   }
 
   let url = Url::parse(&file.url).map_err(|e| format!("{}: bad url: {e}", file.url))?;
+  // The downloader goes by the URL's scheme, not by the source type, and it
+  // reads `file://` from the local disk for tests and `--registry-path`. A
+  // manifest has `validate` to refuse one; nothing reviews this index, so
+  // the scheme is checked here. Every file upstream lists is on HTTPS.
+  if url.scheme() != "https" {
+    return Err(format!(
+      "{}: only https URLs are fetched from this source",
+      file.url
+    ));
+  }
   // The declared type says "archive" for things that are not archives, so
   // the extension decides and the downloaded bytes are sniffed again later.
   let archive = ArchiveFormat::from_filename(url.path())
@@ -869,6 +879,32 @@ mod tests {
     );
     assert_eq!(package(&entry(&plain)).unwrap().manifest.image, None);
   }
+
+  #[test]
+  fn a_file_not_on_https_is_skipped() {
+    // The downloader would read a `file://` URL from the local disk.
+    for url in [
+      "file:///home/user/plugin.tar.xz",
+      "http://example.invalid/plugin.tar.xz",
+      "ftp://example.invalid/plugin.tar.xz",
+    ] {
+      let json = WSTD_EQ.replace(
+        "https://example.invalid/wstd-eq-v1.1.1-linux-x86_64.tar.xz",
+        url,
+      );
+      let err = package(&entry(&json)).unwrap_err();
+      assert!(
+        err.contains("no file this build can install"),
+        "{url}: {err}"
+      );
+    }
+    let file = &entry(WSTD_EQ).versions["1.1.1"].files[0];
+    let mut file = file.clone();
+    file.url = "file:///home/user/plugin.tar.xz".into();
+    let reason = artifacts_for_file(&file).unwrap_err();
+    assert!(reason.contains("only https"), "{reason}");
+  }
+
   #[test]
   fn a_file_that_is_not_an_archive_this_build_reads_is_reported() {
     // sfizz's entry points at a `.tar.bz2`-shaped case: declared an
