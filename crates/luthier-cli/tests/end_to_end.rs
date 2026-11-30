@@ -4846,6 +4846,33 @@ fn every_format_asked_for_brings_back_one_removed() {
 }
 
 #[test]
+fn an_upgrade_that_renames_a_file_deletes_the_old_one() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+
+  // 1.3.0 ships the same plugin under another name.
+  let renamed = fixture.make_artifact("Renamed");
+  fixture.add_plugin("testsynth", "1.3.0", &renamed, &[]);
+  let path = fixture.registry().join("plugins/testsynth.toml");
+  let text = std::fs::read_to_string(&path)
+    .unwrap()
+    .replace("Testsynth.clap", "Renamed.clap")
+    .replace("Testsynth.vst3", "Renamed.vst3");
+  std::fs::write(&path, text).unwrap();
+  run_ok(fixture.luthier().args(["upgrade", "testsynth"]));
+
+  assert!(fixture.clap_dir().join("Renamed.clap").is_file());
+  assert!(fixture.vst3_dir().join("Renamed.vst3").is_dir());
+  assert_eq!(
+    installed_formats(&fixture),
+    (false, false),
+    "the old names are gone, not left behind unrecorded"
+  );
+}
+
+#[test]
 fn a_release_nobody_narrowed_installs_a_format_its_source_did_not_claim() {
   let fixture = Fixture::new();
   let artifact = fixture.make_artifact("Testsynth");
