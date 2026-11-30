@@ -53,6 +53,11 @@ let
 
   cfg = config.programs.luthier;
   toml = pkgs.formats.toml { };
+  formatType = types.enum [
+    "clap"
+    "vst3"
+    "lv2"
+  ];
 
   packageType = types.coercedTo types.str (id: { inherit id; }) (
     types.submodule {
@@ -71,6 +76,27 @@ let
             the registry no longer offers it. `null` follows the registry:
             installed at the newest version, and upgraded with
             `luthier upgrade`.
+          '';
+        };
+        formats = mkOption {
+          type = types.nullOr (types.listOf formatType);
+          default = null;
+          example = [ "clap" ];
+          description = ''
+            Install the package only in these plugin formats. `null`
+            installs it in `formats`, or in every format it offers.
+          '';
+        };
+        pin = mkOption {
+          type = types.nullOr types.bool;
+          default = null;
+          description = ''
+            `true` pins the package, as `luthier pin`: `luthier upgrade`, and
+            Upgrade all in the desktop app, leave it where it is and say so.
+            It is pinned at `version`, or without one at the version
+            installed. `false` unpins it, as `luthier unpin`. `null` leaves
+            the pin as it is, including one made by hand or in the desktop
+            app.
           '';
         };
       };
@@ -112,6 +138,12 @@ let
         reason = "explicit";
       }
       // optionalAttrs (p.version != null) { inherit (p) version; }
+      # An empty list drops a choice made by hand or in the desktop app,
+      # so `null` installs in `formats`, or every format, as it says.
+      // {
+        formats = if p.formats == null then [ ] else p.formats;
+      }
+      // optionalAttrs (p.pin == true && p.version != null) { pin = p.version; }
     ) cfg.packages;
   };
 
@@ -136,7 +168,20 @@ let
   # everything; without prune it would ask for nothing and change nothing.
   applies = cfg.packages != [ ] || cfg.prune;
 
-  pluginsDir = cfg.locations.plugins;
+  # A location as a directory: `null` (left alone) and `"default"` (put
+  # back) name none the module knows of.
+  chosenDir = value: if value == null || value == "default" then null else value;
+  pluginsDir = chosenDir cfg.locations.plugins;
+  # Where hosts must look for one format: its own directory, or the one
+  # beneath `plugins`, or nowhere new.
+  formatDir =
+    format:
+    if chosenDir cfg.locations.${format} != null then
+      cfg.locations.${format}
+    else if pluginsDir != null then
+      "${pluginsDir}/${format}"
+    else
+      null;
 
   # The steps, each through a `luthier` function the caller defines, which
   # returns its status: the activation script warns and goes on, the
@@ -149,19 +194,46 @@ let
   # directory used before — the home disk, on a first run — which is what
   # refusing to create a location exists to prevent. Every step is part of
   # an `||` or an `if`, since activation runs under `set -e`.
+  # A pin at a declared version travels in the export file; the others are
+  # set once the import has installed what they name.
+  pinSteps = concatMapStrings (
+    p:
+    if p.pin == true && p.version == null then
+      "luthier pin ${escapeShellArg p.id} || :\n"
+    else if p.pin == false then
+      "luthier unpin ${escapeShellArg p.id} || :\n"
+    else
+      ""
+  ) cfg.packages;
+
   steps = ''
     ${optionalString cfg.update "luthier update || :"}
+
+    ${optionalString (cfg.formats == "all") ''
+      luthier formats reset || :
+    ''}
+    ${optionalString (builtins.isList cfg.formats) ''
+      luthier formats set ${lib.escapeShellArgs cfg.formats} || :
+    ''}
 
     locations_set=1
     ${concatMapStrings
       (kind: ''
-        luthier location set ${kind} ${escapeShellArg cfg.locations.${kind}} || locations_set=0
+        luthier location ${
+          if cfg.locations.${kind} == "default" then
+            "reset ${kind}"
+          else
+            "set ${kind} ${escapeShellArg cfg.locations.${kind}}"
+        } || locations_set=0
       '')
       (
         builtins.filter (kind: cfg.locations.${kind} != null) [
           "cache"
           "libraries"
           "plugins"
+          "clap"
+          "vst3"
+          "lv2"
         ]
       )
     }
@@ -169,6 +241,7 @@ let
     ${optionalString applies ''
       if [ "$locations_set" = 1 ]; then
         luthier import --keep-going ${declared}${pruneFlag} || :
+        ${pinSteps}
       else
         echo "luthier: a location could not be set, so nothing is imported" >&2
       fi
@@ -355,6 +428,16 @@ in
       description = "The luthier package to install and to apply the declaration with.";
     };
 
+    gui = {
+      enable = mkEnableOption "the desktop app, `luthier-gui`, listed in the menu as Luthier, beside the command line";
+      package = mkOption {
+        type = types.package;
+        default = pkgs.callPackage ./gui.nix { luthier-cli = cfg.package; };
+        defaultText = literalExpression "the desktop app built from this flake, around `package`";
+        description = "The desktop app to install. It carries the command line as well.";
+      };
+    };
+
     packages = packagesOption;
 
     prune = mkOption {
@@ -438,7 +521,9 @@ in
               Keep ${what} in this directory instead of the default, for
               instance on another disk. It must already exist: Luthier never
               creates it, so an unmounted disk is noticed instead of filled
-              underneath. `null` leaves the setting as it is. Moving a
+              underneath. `null` leaves the setting as it is, including one
+              made with `luthier location set` or the desktop app;
+              `"default"` puts it back where it is by default. Moving a
               location that packages are installed in is refused until they
               are removed.
             '';
@@ -448,13 +533,33 @@ in
         cache = location "downloaded archives";
         libraries = location "sample libraries";
         plugins = location "plugins, in `clap`, `vst3` and `lv2` subdirectories,";
+        clap = location "CLAP plugins, wherever the other formats are,";
+        vst3 = location "VST3 plugins, wherever the other formats are,";
+        lv2 = location "LV2 plugins, wherever the other formats are,";
       };
+
+    formats = mkOption {
+      type = types.nullOr (types.either (types.enum [ "all" ]) (types.listOf formatType));
+      default = null;
+      example = [
+        "clap"
+        "lv2"
+      ];
+      description = ''
+        The plugin formats a package is installed in when its entry in
+        `packages` names none, as `luthier formats set`. `"all"` is every
+        format a package offers, as `luthier formats reset`. `null` leaves
+        the setting as it is, including one made by hand or in the desktop
+        app.
+      '';
+    };
 
     setSearchPath = mkOption {
       type = types.bool;
       default = true;
       description = ''
-        With `locations.plugins` set, export `CLAP_PATH`, `VST3_PATH` and
+        With `locations.plugins`, or a format's own location, set, export
+        `CLAP_PATH`, `VST3_PATH` and
         `LV2_PATH` so hosts find the plugins there, as
         `luthier location search-path` would.
       '';
@@ -462,20 +567,28 @@ in
   };
 
   config = mkIf cfg.enable {
-    home.packages = [ cfg.package ];
+    # The desktop app carries the command line, so it replaces it here
+    # rather than colliding with it.
+    home.packages = [ (if cfg.gui.enable then cfg.gui.package else cfg.package) ];
 
     # CLAP_PATH and VST3_PATH add to a host's own search path, so the
     # directory is simply put in front. LV2_PATH replaces it, so the places
     # a host would otherwise have looked are listed again — the user's
     # ~/.lv2, the Nix profiles and the conventional system directories.
-    home.sessionVariables = mkIf (pluginsDir != null && cfg.setSearchPath) {
-      CLAP_PATH = "${pluginsDir}/clap\${CLAP_PATH:+:$CLAP_PATH}";
-      VST3_PATH = "${pluginsDir}/vst3\${VST3_PATH:+:$VST3_PATH}";
-      LV2_PATH = lib.concatStringsSep ":" [
-        "${pluginsDir}/lv2"
-        "\${LV2_PATH:-$HOME/.lv2:$HOME/.nix-profile/lib/lv2:/etc/profiles/per-user/$USER/lib/lv2:/run/current-system/sw/lib/lv2:/usr/lib/lv2:/usr/local/lib/lv2}"
-      ];
-    };
+    home.sessionVariables = mkIf cfg.setSearchPath (
+      optionalAttrs (formatDir "clap" != null) {
+        CLAP_PATH = "${formatDir "clap"}\${CLAP_PATH:+:$CLAP_PATH}";
+      }
+      // optionalAttrs (formatDir "vst3" != null) {
+        VST3_PATH = "${formatDir "vst3"}\${VST3_PATH:+:$VST3_PATH}";
+      }
+      // optionalAttrs (formatDir "lv2" != null) {
+        LV2_PATH = lib.concatStringsSep ":" [
+          "${formatDir "lv2"}"
+          "\${LV2_PATH:-$HOME/.lv2:$HOME/.nix-profile/lib/lv2:/etc/profiles/per-user/$USER/lib/lv2:/run/current-system/sw/lib/lv2:/usr/lib/lv2:/usr/local/lib/lv2}"
+        ];
+      }
+    );
 
     home.activation =
       if background then

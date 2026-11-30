@@ -15,6 +15,37 @@ about.
 
 ## [Unreleased]
 
+### Changed
+
+- **The packages are renamed.** `luthier-cli` is the command line alone, and
+  `luthier` is now the desktop app, which depends on `luthier-cli` at the same
+  version. Release files follow: `luthier-cli-<arch>-linux.{tar.gz,deb,rpm}`
+  and `luthier-<arch>-linux.{deb,rpm}`. 0.8 and earlier look for the old names
+  and cannot `upgrade --self` past this release; install it once by hand. The
+  .deb and .rpm of `luthier-cli` replace the old `luthier` package. The flake
+  has `luthier-cli` and `luthier` (the default), and the Home Manager module
+  `gui.enable`, `pin = true` or `false` per package to pin or unpin it, and
+  `"default"` and `"all"` to put a location or the format preference back.
+- A packaged `luthier upgrade --self` updates the desktop app in the same run
+  when it is installed.
+
+### Added
+
+- `install --format` and `remove --format`, a question at a terminal when a
+  package offers more than one format, `luthier formats` for a preference,
+  and the choice kept per package, through upgrades and exports.
+- `location set clap|vst3|lv2`: one format in a directory of its own.
+- `search --format --category --kind --installed --not-installed`.
+- Manifests may name an `image`; the Open Audio Stack registry's is kept.
+- The desktop app: search with filters, details with a picture, install and
+  remove in the formats ticked, upgrade, autoremove and locations, all from
+  the keyboard.
+
+### Fixed
+
+- Replacing a package deletes the files its old record had and the new one
+  does not; an upgrade that renamed a file used to leave the old one behind.
+
 ## [0.8.0] — 2026-11-27
 
 ### Added

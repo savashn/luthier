@@ -16,13 +16,17 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      # As the .deb and .rpm are named: `luthier-cli` the command line alone,
+      # `luthier` the desktop app with the command line beside it.
       packages = forAllSystems (pkgs: rec {
-        luthier = pkgs.callPackage ./nix/package.nix { };
+        luthier-cli = pkgs.callPackage ./nix/package.nix { };
+        luthier = pkgs.callPackage ./nix/gui.nix { inherit luthier-cli; };
         default = luthier;
       });
 
       overlays.default = final: _prev: {
-        luthier = final.callPackage ./nix/package.nix { };
+        luthier-cli = final.callPackage ./nix/package.nix { };
+        luthier = final.callPackage ./nix/gui.nix { };
       };
 
       # `programs.luthier`: the plugins and sample libraries a user wants,
@@ -40,8 +44,26 @@
       # vendored copy.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.luthier ];
-          env.AWS_LC_SYS_USE_SYSTEM = "1";
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.luthier-cli ];
+          env = {
+            AWS_LC_SYS_USE_SYSTEM = "1";
+            # `cargo run -p luthier-gui`: winit, softbuffer and Slint's text
+            # layout open these at run time rather than linking them, and
+            # NixOS has no /usr/lib to find them in.
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
+              with pkgs;
+              [
+                wayland
+                libxkbcommon
+                fontconfig
+                libx11
+                libxcursor
+                libxi
+                libxrandr
+                libxcb
+              ]
+            );
+          };
           packages = with pkgs; [
             clippy
             rustfmt
@@ -53,6 +75,7 @@
       });
 
       checks = forAllSystems (pkgs: {
+        luthier-cli = self.packages.${pkgs.stdenv.hostPlatform.system}.luthier-cli;
         luthier = self.packages.${pkgs.stdenv.hostPlatform.system}.luthier;
       });
 

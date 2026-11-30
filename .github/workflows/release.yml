@@ -49,10 +49,13 @@ jobs:
     strategy:
       matrix:
         include:
+          # 22.04, not newer: the command line is static, but the desktop
+          # app links glibc, and runs only where glibc is at least as new as
+          # where it was built. 22.04's reaches back to Debian 12.
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.arch }}-unknown-linux-musl
@@ -87,12 +90,16 @@ jobs:
 
       # A tag builds nothing the suite has not just passed on, on this
       # architecture. Run on the host target: what is being checked is the
-      # code, not the libc.
+      # code, not the libc. The desktop app's tests run headless.
       - name: Test
         run: cargo test --workspace --locked
 
       - name: Build
         run: cargo build --release --locked --target "$TARGET" -p luthier-cli
+
+      # Against this runner's glibc, for the reason the matrix gives.
+      - name: Build the desktop app
+        run: cargo build --release --locked -p luthier-gui
 
       # The whole point of the musl build. A binary that quietly picked up a
       # dynamic libc would run here and fail on the machines this release
@@ -113,12 +120,14 @@ jobs:
       # correct across releases; the version is inside, in the directory the
       # tarball unpacks to.
       - name: Package
-        run: packaging/package.sh "target/$TARGET/release/luthier" "$version" "$TARGET"
+        run: packaging/package.sh "target/$TARGET/release/luthier" "$version" "$TARGET" target/release/luthier-gui
 
       - uses: actions/upload-artifact@v7
         with:
           name: luthier-${{ matrix.arch }}
-          path: luthier-${{ matrix.arch }}-linux.*
+          path: |
+            luthier-cli-${{ matrix.arch }}-linux.*
+            luthier-${{ matrix.arch }}-linux.*
           if-no-files-found: error
 
   publish:
@@ -149,9 +158,9 @@ jobs:
           tag="${{ inputs.tag || github.ref_name }}"
           echo "version=${tag#v}" >> "$GITHUB_ENV"
           arches=
-          for t in luthier-*-linux.tar.gz; do
+          for t in luthier-cli-*-linux.tar.gz; do
             [ -e "$t" ] || continue
-            t=${t#luthier-}
+            t=${t#luthier-cli-}
             arches="$arches ${t%-linux.tar.gz}"
           done
           [ -n "$arches" ] || { echo "::error::no tarball arrived from the builds"; exit 1; }
@@ -170,7 +179,7 @@ jobs:
       # workflow's own identity, so there is no key to keep: anyone can check
       # that a download was built here, from this commit, by this workflow:
       #
-      #     gh attestation verify luthier-x86_64-linux.tar.gz -R savashn/luthier
+      #     gh attestation verify luthier-cli-x86_64-linux.tar.gz -R savashn/luthier
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
@@ -202,7 +211,8 @@ jobs:
           tag="${{ inputs.tag || github.ref_name }}"
           files="install.sh"
           for arch in $ARCHES; do
-            files="$files luthier-$arch-linux.tar.gz luthier-$arch-linux.deb luthier-$arch-linux.rpm"
+            files="$files luthier-cli-$arch-linux.tar.gz luthier-cli-$arch-linux.deb luthier-cli-$arch-linux.rpm"
+            files="$files luthier-$arch-linux.deb luthier-$arch-linux.rpm"
           done
           for f in $files; do
             [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }

@@ -22,16 +22,47 @@ pub enum LocationKind {
   Libraries,
   /// Plugins, one directory per format beneath it.
   Plugins,
+  /// CLAP plugins alone, in place of the one beneath `Plugins`.
+  Clap,
+  /// VST3 plugins alone.
+  Vst3,
+  /// LV2 plugins alone.
+  Lv2,
 }
 
 impl LocationKind {
-  pub const ALL: [LocationKind; 3] = [Self::Cache, Self::Libraries, Self::Plugins];
+  pub const ALL: [LocationKind; 6] = [
+    Self::Cache,
+    Self::Libraries,
+    Self::Plugins,
+    Self::Clap,
+    Self::Vst3,
+    Self::Lv2,
+  ];
+
+  /// The plugin format this location holds alone, if it is one of those.
+  pub fn format(self) -> Option<Format> {
+    match self {
+      Self::Clap => Some(Format::Clap),
+      Self::Vst3 => Some(Format::Vst3),
+      Self::Lv2 => Some(Format::Lv2),
+      Self::Cache | Self::Libraries | Self::Plugins => None,
+    }
+  }
+
+  /// Whether it holds plugins: `Plugins` or a single format's.
+  pub fn holds_plugins(self) -> bool {
+    self == Self::Plugins || self.format().is_some()
+  }
 
   pub fn label(self) -> &'static str {
     match self {
       Self::Cache => "cache",
       Self::Libraries => "libraries",
       Self::Plugins => "plugins",
+      Self::Clap => "clap",
+      Self::Vst3 => "vst3",
+      Self::Lv2 => "lv2",
     }
   }
 
@@ -63,6 +94,13 @@ pub struct Locations {
   pub libraries: Option<PathBuf>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub plugins: Option<PathBuf>,
+  /// One format's plugins, wherever `plugins` puts the rest.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub clap: Option<PathBuf>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub vst3: Option<PathBuf>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub lv2: Option<PathBuf>,
 }
 
 impl Locations {
@@ -75,6 +113,9 @@ impl Locations {
       LocationKind::Cache => self.cache.as_deref(),
       LocationKind::Libraries => self.libraries.as_deref(),
       LocationKind::Plugins => self.plugins.as_deref(),
+      LocationKind::Clap => self.clap.as_deref(),
+      LocationKind::Vst3 => self.vst3.as_deref(),
+      LocationKind::Lv2 => self.lv2.as_deref(),
     }
   }
 
@@ -83,6 +124,9 @@ impl Locations {
       LocationKind::Cache => &mut self.cache,
       LocationKind::Libraries => &mut self.libraries,
       LocationKind::Plugins => &mut self.plugins,
+      LocationKind::Clap => &mut self.clap,
+      LocationKind::Vst3 => &mut self.vst3,
+      LocationKind::Lv2 => &mut self.lv2,
     };
     *slot = path;
   }
@@ -173,6 +217,13 @@ impl Layout {
     }
     if let Some(plugins) = &locations.plugins {
       self.plugin_roots = Self::relocated_plugin_roots(plugins);
+    }
+    // A format given a directory of its own goes there, wherever the rest
+    // of the plugins are.
+    for kind in LocationKind::ALL {
+      if let (Some(format), Some(path)) = (kind.format(), locations.get(kind)) {
+        self.plugin_roots.insert(format, path.to_path_buf());
+      }
     }
     self.locations = locations.clone();
     self
@@ -471,6 +522,11 @@ impl Layout {
   /// self-verifying: the name *is* the expected hash.
   pub fn artifact_cache_dir(&self) -> PathBuf {
     self.cache.join("artifacts")
+  }
+
+  /// Packages' pictures, named by the SHA-256 of their URL. Re-fetchable.
+  pub fn image_cache_dir(&self) -> PathBuf {
+    self.cache.join("images")
   }
 
   /// Where `luthier upgrade --self` downloads and unpacks a release. Apart
@@ -889,6 +945,7 @@ mod tests {
       cache: Some("/mnt/ext/cache".into()),
       libraries: Some("/mnt/ext/samples".into()),
       plugins: Some("/mnt/ext/plugins".into()),
+      ..Locations::default()
     };
     let layout = Layout::rooted_at("/home/u").with_locations(&locations);
     assert_eq!(layout.cache_dir(), Path::new("/mnt/ext/cache"));

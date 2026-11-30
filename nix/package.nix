@@ -1,4 +1,5 @@
-# Luthier, built from this repository.
+# luthier-cli: the command line, built from this repository. The desktop
+# app, `luthier`, is gui.nix.
 #
 # Only `luthier-cli` is built: `luthier-registry` is for maintaining
 # extras, not for using the manager. The test suite runs as the check phase —
@@ -17,7 +18,7 @@ let
   workspace = (lib.importTOML ../Cargo.toml).workspace.package;
 in
 rustPlatform.buildRustPackage {
-  pname = "luthier";
+  pname = "luthier-cli";
   inherit (workspace) version;
 
   src = lib.fileset.toSource {
@@ -57,7 +58,12 @@ rustPlatform.buildRustPackage {
     "--package"
     "luthier-cli"
   ];
-  cargoTestFlags = [ "--workspace" ];
+  # The GUI is not part of this package, and needs nothing it tests.
+  cargoTestFlags = [
+    "--workspace"
+    "--exclude"
+    "luthier-gui"
+  ];
 
   # The binary writes its own man page and completions, so they cannot drift
   # from the arguments it actually accepts.

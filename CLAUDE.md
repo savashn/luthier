@@ -6,12 +6,13 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 559 tests, fully offline
+cargo test --workspace                     # 647 tests (23 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
 cargo deny check                           # advisories, licences, sources (deny.toml)
-nix build .#luthier -L                     # the flake; runs the suite in the sandbox
+nix build .#luthier-cli -L                 # the flake; runs the suite in the sandbox
+nix build .#luthier -L                     # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
 ```
 
@@ -53,6 +54,7 @@ real `~/.clap` and `~/.vst3`.
 | `luthier-core` | registry, resolver, download, archive, install, state, scan, `api::{Session, Storage}` | anything CLI-shaped |
 | `luthier-cli` | `luthier` binary: clap args, rendering | **any business logic** |
 | `luthier-registry-tool` | `luthier-registry` binary: validator + authoring helpers | dependency on `luthier-cli` |
+| `luthier-gui` | `luthier-gui` binary (prototype, Slint, GPL-3.0): window, keyboard map, a worker thread calling `api::Session` | business logic; dependency on `luthier-cli`; being a default member |
 
 `docs/ARCHITECTURE.md` §"What each crate holds" lists every module and what it
 carries; this table is only the boundary rules.
@@ -331,6 +333,33 @@ the crate map keeps that out of `luthier-manifest`.
   0.1 signed it (Ed25519, key compiled in) and briefly used minisign; both
   were removed. Do not reintroduce signing without the user asking — it puts
   a manual step with a secret key into every release.
+- **Formats are chosen per package and kept by choice, not by files.**
+  `formats::FormatSelection` decides what a package installs in: a choice
+  made for it now (`--format`, the answer to the question at a terminal,
+  an export file's `formats`), else the choice recorded in state
+  (`InstalledPackage::chosen_formats`), else `config.json`'s `formats`,
+  else everything it offers. Only an explicit choice is recorded; a package
+  nobody chose for keeps getting every format, new ones included. Whether
+  an installed package is satisfied compares the recorded choice, never
+  its files: a derived release can claim a format its archive lacks, and
+  comparing files would reinstall it on every command. A changed choice at
+  the same version is `Disposition::Reformat`. After any replacement, what
+  the old record had and the new one does not is deleted as `remove`
+  deletes (`superseded_entries`) — before this, an upgrade that renamed a
+  file left the old one behind, unrecorded. `remove --format` takes some
+  formats and keeps the package, with the rest as its choice; formats are
+  told apart by the plugin root an entry sits under. A choice of every
+  plugin format (`formats::every`, what "all" and every box ticked send)
+  is recorded as such, so it wins over the preference and takes new
+  formats; an export file's `formats = []` drops a recorded choice, which
+  is what the Home Manager module writes for `null`. Rules are filtered
+  only where something narrowed the formats (`Effective::keep`): a
+  package nobody narrowed installs everything its archive holds, claimed
+  or not. What ticks and answers ask for is decided in
+  `formats::from_ticks`, never in a front end. A change of formats is
+  refused over local changes, as an upgrade is (`local_changes`), and
+  under `--keep-going` a choice that matches nothing fails that package
+  at install (`FormatSelection::lenient`), not the resolution.
 - **A plan carries its own refusal** (`InstallPlan::blocked` / `refusal()`).
   A front end raises that rather than calling `install` and letting the
   installer re-derive a verdict from freshly-read state; two derivations can
@@ -626,10 +655,15 @@ the workspace version through `packaging/version.sh` (the Nix package reads
 `luthier upgrade --self` (`selfupdate.rs`) reads the latest release from
 GitHub's API and checks each download against the SHA-256 GitHub publishes for
 the asset. Every release already out reads the next one that way, so the asset
-names `luthier-<arch>-linux.{tar.gz,deb,rpm}` and the tarball's layout (one
-top directory holding `luthier`, `luthier.1` and `completions/`) are a
-contract with past releases: change them and those can no longer update, and
-so is `luthier --version` printing exactly `luthier <version>`, which the
+names `luthier-cli-<arch>-linux.{tar.gz,deb,rpm}` and `luthier-<arch>-linux.{deb,rpm}`
+and the tarball's layout (one top directory holding `luthier`, `luthier.1` and
+`completions/`) are a contract with past releases: change them and those can
+no longer update. 0.9 broke it once, on purpose, renaming the command line's
+package from `luthier` to `luthier-cli` so `luthier` could be the desktop app;
+0.8 and earlier cannot update past it. A packaged command line is updated
+together with the desktop app when its package is installed too, in one run of
+the package manager (`SelfUpdatePlan::also`): the app depends on exactly the
+same version, and updating one alone would have apt remove the other. So is `luthier --version` printing exactly `luthier <version>`, which the
 update checks before it replaces anything. A packaged install runs
 `INSTALL_AS_ROOT` through sudo: root copies the download into its own
 directory and checks the SHA-256 again before the package manager reads it,

@@ -673,6 +673,16 @@ pub enum ResolveError {
   #[error("{id} has no release for {target}")]
   NoReleaseForTarget { id: PackageId, target: Target },
 
+  /// The formats chosen for a package are none of those it offers.
+  #[error(
+    "{id} is not offered in the formats chosen; it offers {}",
+    offered.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+  )]
+  NoChosenFormat {
+    id: PackageId,
+    offered: Vec<luthier_manifest::Format>,
+  },
+
   #[error("{id} {version} has no artifact for {target}")]
   NoArtifactForTarget {
     id: PackageId,

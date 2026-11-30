@@ -97,6 +97,11 @@ pub struct Manifest {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   #[schemars(with = "Option<String>")]
   pub documentation: Option<Url>,
+  /// A picture of the package, such as a screenshot of its interface, for
+  /// a front end to show. HTTPS only; never needed to install anything.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[schemars(with = "Option<String>")]
+  pub image: Option<Url>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub authors: Vec<String>,
   pub license: License,

@@ -342,6 +342,17 @@ people who install through their distribution's own tools.
 **Done when:** at least the AUR package exists and is referenced from the
 README.
 
+**Package names — decided in 0.9.** `luthier` is the desktop app and
+`luthier-cli` the command line alone, as `handbrake` and `handbrake-cli`, or
+`qbittorrent` and `qbittorrent-nox`: the people this is for install an
+application, and a machine with no desktop asks for the suffix. The app
+depends on `luthier-cli` at exactly its version, and the command is
+`luthier` either way. The same names everywhere: the .deb and .rpm, the
+flake, the AUR. The app is never a tarball, since it links glibc and the
+display libraries a package names; the install script stays the command
+line's. Before 0.9 `luthier` was the command line; 0.8 and earlier cannot
+update themselves past the rename.
+
 ### 3.2 Third-party sources — withdrawn
 
 0.1 shipped commands to add, remove, trust and untrust sources, so

@@ -102,6 +102,28 @@ pub enum Command {
     /// What to look for. Omit to list everything.
     #[arg(default_value = "")]
     query: String,
+
+    /// Only packages offering one of these formats here: clap, vst3, lv2,
+    /// library. Separated by commas or given again.
+    #[arg(long = "format", value_name = "FORMATS")]
+    format: Vec<String>,
+
+    /// Only these categories, as `luthier info` names them (instrument,
+    /// effect, ...). Separated by commas or given again.
+    #[arg(long = "category", value_name = "CATEGORIES")]
+    category: Vec<String>,
+
+    /// Only these kinds: plugin, library, pack, external.
+    #[arg(long = "kind", value_name = "KINDS")]
+    kind: Vec<String>,
+
+    /// Only what is installed.
+    #[arg(long, conflicts_with = "not_installed")]
+    installed: bool,
+
+    /// Only what is not installed.
+    #[arg(long)]
+    not_installed: bool,
   },
 
   /// Show everything known about a package.
@@ -111,6 +133,13 @@ pub enum Command {
   Install {
     #[arg(required = true)]
     packages: Vec<String>,
+
+    /// Install only these plugin formats: clap, vst3, lv2, separated by
+    /// commas or given again. Without it, Luthier asks at a terminal which
+    /// formats to install, and otherwise installs every format a package
+    /// offers, or those `luthier formats set` chose.
+    #[arg(long = "format", value_name = "FORMATS")]
+    format: Vec<String>,
 
     /// Reinstall even if already at the selected version.
     #[arg(long)]
@@ -126,6 +155,12 @@ pub enum Command {
   Remove {
     #[arg(required = true)]
     packages: Vec<String>,
+
+    /// Remove only these plugin formats; the package stays installed in the
+    /// rest. Without it, Luthier asks at a terminal when a package is
+    /// installed in more than one format, and otherwise removes it whole.
+    #[arg(long = "format", value_name = "FORMATS")]
+    format: Vec<String>,
 
     /// Remove even if another installed package still needs it.
     #[arg(long)]
@@ -230,12 +265,26 @@ pub enum Command {
 
   /// Choose which disk downloads, sample libraries and plugins go to.
   ///
+  /// `plugins` moves every format beneath one directory; `clap`, `vst3`
+  /// and `lv2` give one format a directory of its own, wherever the rest
+  /// are.
+  ///
   /// Each is a directory you create yourself, for instance on an external
   /// disk. While that disk is not mounted, anything that would write to it
   /// is refused rather than written to the disk underneath.
   Location {
     #[command(subcommand)]
     command: Option<LocationCommand>,
+  },
+
+  /// Choose which plugin formats are installed when none is asked for.
+  ///
+  /// Without a choice, a package is installed in every format it offers.
+  /// A package installed with `--format`, or after answering which formats,
+  /// keeps that choice when it is upgraded.
+  Formats {
+    #[command(subcommand)]
+    command: Option<FormatsCommand>,
   },
 
   /// Show where packages are read from.
@@ -314,4 +363,20 @@ pub enum LocationCommand {
 }
 
 /// What `location set` and `location reset` accept.
-const LOCATION_KINDS: [&str; 3] = ["cache", "libraries", "plugins"];
+const LOCATION_KINDS: [&str; 6] = ["cache", "libraries", "plugins", "clap", "vst3", "lv2"];
+
+#[derive(Debug, Subcommand)]
+pub enum FormatsCommand {
+  /// Show the formats installed when none is asked for. The default.
+  Show,
+
+  /// Install only these formats when none is asked for.
+  Set {
+    /// clap, vst3, lv2: separated by commas or spaces.
+    #[arg(required = true)]
+    formats: Vec<String>,
+  },
+
+  /// Install every format a package offers when none is asked for.
+  Reset,
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Luthier
+GenericName=Audio Plugin Manager
+Comment=Install CLAP, VST3 and LV2 plugins and sample libraries
+Exec=luthier-gui
+Icon=io.github.savashn.Luthier
+Terminal=false
+Categories=AudioVideo;Audio;Utility;PackageManager;
+Keywords=plugin;clap;vst3;lv2;sfz;samples;audio;music;
+StartupWMClass=luthier-gui

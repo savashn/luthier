@@ -1,0 +1,107 @@
+# luthier: the desktop app, with the command line beside it, as the .deb and
+# .rpm of the same name. The window is built from the luthier-gui crate and
+# wrapped so it finds the display libraries winit, softbuffer and fontconfig
+# open at run time, which NixOS keeps out of any default search path.
+{
+  lib,
+  rustPlatform,
+  symlinkJoin,
+  makeWrapper,
+  pkg-config,
+  aws-lc,
+  wayland,
+  libxkbcommon,
+  fontconfig,
+  libx11,
+  libxcursor,
+  libxi,
+  libxrandr,
+  libxcb,
+  luthier-cli,
+}:
+
+let
+  workspace = (lib.importTOML ../Cargo.toml).workspace.package;
+  window = rustPlatform.buildRustPackage {
+    pname = "luthier-gui";
+    inherit (workspace) version;
+
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../Cargo.toml
+        ../Cargo.lock
+        ../rustfmt.toml
+        ../crates
+        ../extras
+        ../schemas
+        ../packaging/io.github.savashn.Luthier.desktop
+        ../packaging/io.github.savashn.Luthier.svg
+      ];
+    };
+
+    cargoLock.lockFile = ../Cargo.lock;
+
+    # luthier-core links AWS-LC through rustls, as for the command line.
+    nativeBuildInputs = [
+      makeWrapper
+      pkg-config
+    ];
+    buildInputs = [ aws-lc ];
+
+    cargoBuildFlags = [
+      "--package"
+      "luthier-gui"
+    ];
+    # Headless: the keyboard map against Slint's testing backend, and the
+    # worker against extras, offline.
+    cargoTestFlags = [
+      "--package"
+      "luthier-gui"
+    ];
+
+    postInstall = ''
+      wrapProgram $out/bin/luthier-gui \
+        --prefix LD_LIBRARY_PATH : ${
+          lib.makeLibraryPath [
+            wayland
+            libxkbcommon
+            fontconfig
+            libx11
+            libxcursor
+            libxi
+            libxrandr
+            libxcb
+          ]
+        }
+      install -Dm644 packaging/io.github.savashn.Luthier.desktop \
+        $out/share/applications/io.github.savashn.Luthier.desktop
+      install -Dm644 packaging/io.github.savashn.Luthier.svg \
+        $out/share/icons/hicolor/scalable/apps/io.github.savashn.Luthier.svg
+    '';
+  };
+in
+symlinkJoin {
+  name = "luthier-${workspace.version}";
+  inherit (workspace) version;
+  paths = [
+    window
+    luthier-cli
+  ];
+
+  meta = {
+    description = "Desktop app and command line for Linux audio plugins and sample libraries";
+    homepage = "https://github.com/savashn/luthier";
+    changelog = "https://github.com/savashn/luthier/blob/main/CHANGELOG.md";
+    # The window links Slint, GPL-3.0-only; the command line is LGPL.
+    license = with lib.licenses; [
+      gpl3Plus
+      lgpl21Plus
+    ];
+    mainProgram = "luthier-gui";
+    platforms = [
+      "x86_64-linux"
+      "aarch64-linux"
+    ];
+  };
+}

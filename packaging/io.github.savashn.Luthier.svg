@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- A guitar body and neck, drawn plainly: the luthier's trade. -->
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#2b3a55"/>
+  <rect x="58" y="16" width="12" height="52" rx="3" fill="#e8c07d"/>
+  <rect x="54" y="12" width="20" height="10" rx="3" fill="#c9a063"/>
+  <circle cx="64" cy="82" r="26" fill="#e8c07d"/>
+  <circle cx="64" cy="70" r="16" fill="#e8c07d"/>
+  <circle cx="64" cy="80" r="7" fill="#2b3a55"/>
+  <rect x="62" y="22" width="4" height="78" fill="#2b3a55" opacity="0.35"/>
+</svg>

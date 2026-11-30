@@ -51,6 +51,9 @@ pub enum Disposition {
   Upgrade { from: Version },
   /// Already installed at the selected version; nothing to do.
   Satisfied,
+  /// Installed at the selected version in other formats than the command
+  /// chose; will be installed again in those.
+  Reformat,
 }
 
 /// One package in the plan.
@@ -67,6 +70,8 @@ pub struct ResolvedPackage<'a> {
   pub reason: InstallReason,
   pub dependencies: Vec<PackageId>,
   pub disposition: Disposition,
+  /// The formats it installs in, and the choice to record (`formats`).
+  pub formats: crate::formats::Effective,
 }
 
 impl ResolvedPackage<'_> {
@@ -146,6 +151,8 @@ pub struct ResolveRequest<'a> {
   /// packages, and leaves upgrading them to `upgrade`. A version the
   /// request requires, or a pin, still decides.
   pub keep_installed: bool,
+  /// Which plugin formats to install each package in.
+  pub formats: &'a crate::formats::FormatSelection,
 }
 
 /// Why an installed package is resolved from the state rather than a source.
@@ -612,8 +619,23 @@ fn walk<'a, S: PackageSource>(
     };
 
     let installed = request.state.get(&id);
+    let formats = request
+      .formats
+      .effective(&id, request.roots.contains(&id), artifact, installed)
+      .map_err(|offered| {
+        Error::Resolve(ResolveError::NoChosenFormat {
+          id: id.clone(),
+          offered: offered.into_iter().collect(),
+        })
+      })?;
     let disposition = match installed {
-      Some(p) if &p.version == version && !request.force => Disposition::Satisfied,
+      Some(p) if &p.version == version && !request.force => {
+        if formats.satisfied_by(p) {
+          Disposition::Satisfied
+        } else {
+          Disposition::Reformat
+        }
+      }
       Some(p) => Disposition::Upgrade {
         from: p.version.clone(),
       },
@@ -631,6 +653,7 @@ fn walk<'a, S: PackageSource>(
         .unwrap_or(InstallReason::Dependency),
       dependencies: edges.get(&id).cloned().unwrap_or_default(),
       disposition,
+      formats,
     });
   }
 
@@ -1030,6 +1053,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )?;
     Ok(
@@ -1118,6 +1142,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();
@@ -1175,6 +1200,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();
@@ -1213,6 +1239,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();
@@ -1239,6 +1266,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();
@@ -1287,6 +1315,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();
@@ -1321,6 +1350,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap_err();
@@ -1335,6 +1365,7 @@ mod tests {
       state.packages.insert(
         id(name),
         crate::state::InstalledPackage {
+          chosen_formats: None,
           id: id(name),
           name: (*name).into(),
           version: version.parse().unwrap(),
@@ -1368,6 +1399,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
   }
@@ -1388,6 +1420,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: true,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
   }
@@ -1744,6 +1777,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap_err();
@@ -1788,6 +1822,7 @@ mod tests {
         leaving: &leaving,
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap();
@@ -1826,6 +1861,7 @@ mod tests {
         leaving: &BTreeSet::new(),
         held: &BTreeSet::new(),
         keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
     .unwrap_err();

@@ -93,44 +93,111 @@ from the list does **not** uninstall it until you turn on `prune`; see below.
 
 ## Options
 
+Every option sits under `programs.luthier`.
+
 | Option | Default | What it does |
 |---|---|---|
-| `enable` | `false` | Install `luthier` and apply the declaration when it changes. |
-| `package` | built from the flake | The luthier package to use. |
-| `packages` | `[ ]` | Packages to install in your home directory. |
+| `enable` | `false` | Install Luthier and apply the declaration when it changes. |
+| `package` | the command line, built from the flake | The `luthier-cli` package the declaration is applied with. |
+| `gui.enable` | `false` | Install the desktop app too, listed in the menu as Luthier. |
+| `gui.package` | the desktop app, built from the flake | The `luthier` package `gui.enable` installs. |
+| `packages` | `[ ]` | Packages to install, each with its version, formats and pin. |
 | `prune` | `false` | Remove installed packages the declaration does not list. |
 | `update` | `true` | Ask for the package list before applying. |
 | `apply` | `"background"` | Apply in a user service the switch does not wait for, or during the switch. |
 | `notify` | `true` | Desktop notifications from the service when a run is long, done, or given up. |
 | `systemPlugins` | `true` | Count plugins from nixpkgs or your distribution as engines. |
+| `formats` | `null` | The formats a package is installed in when its entry names none. |
 | `locations.cache` | `null` | Where downloaded archives go. |
 | `locations.libraries` | `null` | Where sample libraries go. |
-| `locations.plugins` | `null` | Where plugins go. |
-| `setSearchPath` | `true` | With `locations.plugins` set, tell hosts where to look. |
+| `locations.plugins` | `null` | Where plugins go, one subdirectory per format. |
+| `locations.clap` | `null` | Where CLAP plugins go, wherever the rest are. |
+| `locations.vst3` | `null` | Where VST3 plugins go, wherever the rest are. |
+| `locations.lv2` | `null` | Where LV2 plugins go, wherever the rest are. |
+| `setSearchPath` | `true` | With a plugin location set, tell hosts where to look. |
+
+### Everything the command line and the app set
+
+Whatever `luthier` or the desktop app keeps between runs has an option, so a
+declaration can say all of it:
+
+| By hand | In the desktop app | In the declaration |
+|---|---|---|
+| `luthier install <id>` | Install (`i`) | an entry in `packages` |
+| `luthier install <id> --format clap` | the format boxes, then Install | `{ id = "<id>"; formats = [ "clap" ]; }` |
+| `luthier remove <id> --format vst3` | untick VST3, then Apply formats | drop `"vst3"` from that entry's `formats` |
+| `luthier remove <id>` | Remove (`x`) | drop the entry, with `prune = true` |
+| `luthier autoremove` | Remove what nothing needs (`Shift+A`) | `prune = true` |
+| `luthier pin <id>` | — | `{ id = "<id>"; pin = true; }` |
+| `luthier pin <id> <version>` | — | `{ id = "<id>"; version = "<version>"; pin = true; }` |
+| `luthier unpin <id>` | — | `{ id = "<id>"; pin = false; }` |
+| `luthier formats set clap lv2` | Settings, formats, Save | `formats = [ "clap" "lv2" ];` |
+| `luthier formats reset` | Settings, formats, Every format | `formats = "all";` |
+| `luthier location set vst3 <dir>` | Settings, VST3, Set | `locations.vst3 = "<dir>";` |
+| `luthier location reset vst3` | Settings, VST3, Default | `locations.vst3 = "default";` |
+| `luthier update` | `Ctrl+R` | `update = true` (on every switch) |
+| `--no-system-plugins` | — | `systemPlugins = false;` |
+| `eval "$(luthier location search-path)"` | — | `setSearchPath = true` |
+
+`luthier upgrade` is the one thing a switch does not do: a package with no
+`version` is installed at the newest release and stays there until you
+upgrade it, by hand or in the app's Updates page. Give it a `version` to move
+it from the declaration instead.
+
+A setting left at `null` is not touched, so one made by hand or in the app
+stays; the declaration decides only what it names.
+
+### `gui`
+
+```nix
+programs.luthier.gui.enable = true;
+```
+
+Installs `luthier-gui`, the desktop app, with a menu entry called Luthier.
+It carries the command line too, so it is installed in place of `package`
+rather than beside it, and `luthier` stays on your `PATH`. Off, only the
+command line is installed. The window draws no title bar of its own: on niri,
+Hyprland and Sway it has none, on KDE and GNOME it has theirs.
+
+The app and a switch work on the same installation. With `prune = true`, a
+package installed from the app and not in `packages` is removed by the next
+switch; keep `prune` off while you install from the app, or add what you
+install to the declaration.
 
 ### `packages`
 
-Each entry is a package ID, or an attribute set that can also hold the
-package at a version:
+Each entry is a package ID, or an attribute set:
 
 ```nix
 programs.luthier.packages = [
-  "surge"                                         # newest version
-  { id = "lsp-plugins"; version = "1.2.35"; }     # exactly this version
+  "surge-xt"                                              # newest, every format
+  { id = "lsp-plugins"; formats = [ "clap" "lv2" ]; }     # only these formats
+  { id = "dragonfly-reverb"; version = "3.2.10"; }        # exactly this version
+  { id = "vital"; version = "1.5.5"; pin = true; }        # and pinned there
+  { id = "odin2"; pin = true; }                           # pinned where it is
 ];
 ```
 
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | — | The package ID, as `luthier search` shows it. |
+| `version` | `null` | Hold the package at exactly this version. `null` installs the newest and leaves upgrading to `luthier upgrade`. |
+| `formats` | `null` | Install it only in these: any of `"clap"`, `"vst3"`, `"lv2"`. `null` uses `formats` below, or every format it offers, and drops a choice made by hand or in the app. |
+| `pin` | `null` | `true` pins it, so `luthier upgrade` and the app's Upgrade all leave it: at `version`, or without one at the version installed. `false` unpins it. `null` leaves a pin made by hand as it is. |
+
 A package without a version is installed at the newest version the registry
-offers, and later upgraded with `luthier upgrade`; a switch does not upgrade
-it. A package with a version is held there: if you change the version,
-the next switch installs it. If the registry no longer offers that version,
-applying fails with a warning. List only what you want; dependencies come with
-it.
+offers; a switch does not upgrade it. A package with a version is held there:
+change the version and the next switch installs it. If the registry no longer
+offers that version, applying fails with a warning. Changing `formats`
+installs the package again in the new set at the same version, and deletes
+the files of a format no longer listed. List only what you want;
+dependencies come with it. A package that offers none of the formats you
+list is refused, and the rest go ahead.
 
 ### `prune`
 
 Off, a switch only adds: a package you remove from the list stays installed,
-and so does anything you installed by hand with `luthier install`. That makes
+and so does anything you installed by hand or from the app. That makes
 enabling the module safe on a machine that already has plugins.
 
 On, a switch makes the installation match the declaration exactly: every
@@ -141,7 +208,7 @@ you installed by hand.
 programs.luthier = {
   enable = true;
   prune = true;
-  packages = [ "surge" ];   # everything else Luthier installed is removed
+  packages = [ "surge-xt" ];   # everything else Luthier installed is removed
 };
 ```
 
@@ -157,6 +224,15 @@ changed downloads nothing. Off, the switch asks for it only once a day has
 passed since it last did, as any command does. Either way a switch with no
 network goes ahead with the list already on disk. Luthier's own `extras` are
 built into the binary, and change with the flake input.
+
+### `apply` and `notify`
+
+`apply = "background"`, the default, applies the declaration in
+`luthier.service`, a systemd user service the switch starts and does not wait
+for; `"activation"` applies it during the switch, which then waits for every
+download. [What a switch does](#what-a-switch-does) has the details. `notify`
+shows desktop notifications from the service: once a run has taken a minute,
+when it is done, and whenever it gives up.
 
 ### `systemPlugins`
 
@@ -174,16 +250,41 @@ home.packages = [ pkgs.sfizz ];                           # the player
 programs.luthier.packages = [ "salamander-drumkit" ];     # the samples
 ```
 
+### `formats`
+
+```nix
+programs.luthier.formats = [ "clap" "lv2" ];   # or "all", or null
+```
+
+The formats a package is installed in when its entry in `packages` names
+none, and when it is installed by hand or from the app without a choice. A
+package offering none of them installs what it offers rather than nothing.
+`"all"` is every format a package offers; `null` leaves the setting as it is.
+It changes nothing already installed: a package keeps its formats until it is
+installed again.
+
+### `locations` and `setSearchPath`
+
+See [Another disk](#another-disk). Each location is a directory that must
+already exist, `"default"` to put it back where it is by default, or `null`
+to leave it as it is.
+
 ## What a switch does
 
 Applying the declaration means running `luthier` with `--yes`:
 
 1. `luthier update`, unless `update = false`.
-2. `luthier location set <kind> <dir>` for each location that is set.
-3. `luthier import --keep-going <file>`, with `--prune` if `prune` is on.
+2. `luthier formats set <formats>`, or `luthier formats reset` for `"all"`,
+   if `formats` is set.
+3. `luthier location set <kind> <dir>` for each location that is set, or
+   `luthier location reset <kind>` for `"default"`.
+4. `luthier import --keep-going <file>`, with `--prune` if `prune` is on.
    The file is generated from `packages`, in the same format
-   `luthier export` writes. It is skipped while a location could not be
-   set, since it would install into the directory used before.
+   `luthier export` writes, and carries the pins at a declared version.
+   It is skipped while a location could not be set, since it would install
+   into the directory used before.
+5. `luthier pin <id>` for each package with `pin = true` and no `version`,
+   and `luthier unpin <id>` for each with `pin = false`.
 
 With `xdg.enable` on, `luthier` runs with the `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME` and `XDG_CACHE_HOME` Home Manager gives your session, so

@@ -108,6 +108,9 @@ impl Reporter {
     if !info.formats.is_empty() {
       fields.push(("Formats", info.formats.join(", ")));
     }
+    if !info.installed_formats.is_empty() {
+      fields.push(("Installed as", info.installed_formats.join(", ")));
+    }
     fields.push(("Platform", info.target.clone()));
     fields.push(("Registry", info.registry.clone()));
     if let Some(installed) = &info.installed_version {
@@ -230,6 +233,11 @@ impl Reporter {
             s.id.clone(),
             s.version.clone(),
             s.action.clone(),
+            if s.formats.is_empty() {
+              "-".into()
+            } else {
+              s.formats.join(",")
+            },
             s.reason.clone(),
             s.download_bytes
               .map(human_bytes)
@@ -237,7 +245,10 @@ impl Reporter {
           ]
         })
         .collect();
-      table(&["ID", "VERSION", "ACTION", "WHY", "DOWNLOAD"], &rows);
+      table(
+        &["ID", "VERSION", "ACTION", "FORMATS", "WHY", "DOWNLOAD"],
+        &rows,
+      );
 
       let total = plan.total_download_bytes();
       if total > 0 {
@@ -444,6 +455,12 @@ impl Reporter {
     }
     for package in &plan.packages {
       println!("Package: {} {}\n", package.name, package.version);
+      if !package.removing.is_empty() {
+        println!(
+          "Removing {} only; it stays installed as the rest.\n",
+          package.removing.join(", ")
+        );
+      }
       if package.files.is_empty() {
         println!("This package installs no files of its own.");
       } else {
@@ -487,6 +504,14 @@ impl Reporter {
     }
     for package in &outcome.removed {
       println!("Removed {} {}", package.name, package.version);
+    }
+    for package in &outcome.reduced {
+      println!(
+        "{} {} is now installed as {}",
+        package.name,
+        package.version,
+        package.formats.join(", ")
+      );
     }
     for kept in &outcome.kept_files {
       println!("Kept {}: {}", kept.path, kept.reason);
@@ -931,6 +956,8 @@ impl Reporter {
     for entry in entries {
       let state = if entry.partial {
         "partial"
+      } else if entry.picture {
+        "picture"
       } else if entry.used_by.is_empty() {
         "unused"
       } else {
@@ -1080,7 +1107,9 @@ impl Reporter {
         println!(
           "Then, as root{through}, copies it where only root can write, checks it again, and runs:"
         );
-        println!("  {}", package.manager_line(&asset.name));
+        let mut names = vec![asset.name.as_str()];
+        names.extend(plan.also.iter().map(|app| app.name.as_str()));
+        println!("  {}", package.manager_line(&names.join(" ")));
       }
     }
   }

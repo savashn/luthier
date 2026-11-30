@@ -215,6 +215,17 @@ fn check_header(m: &Manifest, r: &mut Report) {
       "a description makes `luthier search` far more useful",
     );
   }
+  if let Some(image) = &m.image
+    && image.scheme() != "https"
+  {
+    r.error(
+      "image",
+      format!(
+        "the image must be an https URL, got scheme {:?}",
+        image.scheme()
+      ),
+    );
+  }
 }
 
 fn check_license(m: &Manifest, r: &mut Report) {

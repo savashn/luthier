@@ -47,6 +47,9 @@ pub struct OasVersion {
   pub tags: Vec<String>,
   #[serde(default)]
   pub url: String,
+  /// A screenshot, on the registry's own site.
+  #[serde(default)]
+  pub image: String,
   #[serde(default)]
   pub files: Vec<OasFile>,
 }
@@ -227,6 +230,11 @@ pub fn package(entry: &OasPackage) -> Result<Translated, String> {
     homepage: homepage.clone(),
     repository: homepage,
     documentation: None,
+    // Shown, never fetched to install: HTTPS only, like every file taken
+    // from this source.
+    image: Url::parse(&version.image)
+      .ok()
+      .filter(|url| url.scheme() == "https"),
     authors: if version.author.is_empty() {
       Vec::new()
     } else {
@@ -844,6 +852,23 @@ mod tests {
     assert!(package(&entry(&json)).is_err());
   }
 
+  #[test]
+  fn an_image_is_kept_only_on_https() {
+    let json = WSTD_EQ.replace(
+      r#""url": "https://github.com/Wasted-Audio/wstd-eq","#,
+      r#""url": "https://github.com/Wasted-Audio/wstd-eq", "image": "https://example.invalid/wstd.jpg","#,
+    );
+    let translated = package(&entry(&json)).unwrap();
+    assert_eq!(
+      translated.manifest.image.map(|u| u.to_string()),
+      Some("https://example.invalid/wstd.jpg".into())
+    );
+    let plain = json.replace(
+      "https://example.invalid/wstd.jpg",
+      "http://example.invalid/wstd.jpg",
+    );
+    assert_eq!(package(&entry(&plain)).unwrap().manifest.image, None);
+  }
   #[test]
   fn a_file_that_is_not_an_archive_this_build_reads_is_reported() {
     // sfizz's entry points at a `.tar.bz2`-shaped case: declared an

@@ -203,6 +203,8 @@ pub struct Session {
   layout: Layout,
   config: Config,
   target: Target,
+  /// Which plugin formats to install packages in ([`Session::formats`]).
+  formats: crate::formats::FormatSelection,
   offline: bool,
   /// Carry on past a package that fails ([`Session::keep_going`]).
   keep_going: bool,
@@ -232,6 +234,22 @@ pub struct Session {
 }
 
 impl Session {
+  /// A session on `layout`, with its locations applied, as a front end
+  /// opens one: reading the configured sources, or under `registry_path`
+  /// that directory alone. Which formats to install is the user's
+  /// preference whatever is being read, so it is kept either way.
+  pub fn open(layout: Layout, registry_path: Option<&Path>) -> Result<Self> {
+    let layout = Config::located(layout)?;
+    let config = match registry_path {
+      Some(path) => Config {
+        formats: Config::load(&layout)?.formats,
+        ..crate::config::from_path(path)
+      },
+      None => Config::load(&layout)?,
+    };
+    Self::new(layout, config)
+  }
+
   pub fn new(layout: Layout, config: Config) -> Result<Self> {
     let target = Target::host().ok_or_else(|| {
       Error::InvalidArgument(format!(
@@ -240,10 +258,18 @@ impl Session {
         std::env::consts::ARCH
       ))
     })?;
+    let formats = crate::formats::FormatSelection {
+      preference: config
+        .formats
+        .as_ref()
+        .map(|formats| formats.iter().cloned().collect()),
+      ..crate::formats::FormatSelection::DEFAULT
+    };
     Ok(Self {
       layout,
       config,
       target,
+      formats,
       offline: false,
       keep_going: false,
       releases_api: url::Url::parse(selfupdate::RELEASES_API).expect("the releases API is a URL"),
@@ -307,11 +333,27 @@ impl Session {
     self
   }
 
+  /// The formats this command was told to install in: what the user
+  /// chose for the packages it names, or per package from an export
+  /// file. The configured preference is kept.
+  pub fn formats(
+    mut self,
+    chosen: Option<BTreeSet<Format>>,
+    per_package: BTreeMap<PackageId, BTreeSet<Format>>,
+  ) -> Self {
+    self.formats.chosen = chosen;
+    self.formats.per_package = per_package;
+    self
+  }
+
   /// Go on past a package that fails to install, rather than stopping at
   /// it: what it fails for is reported in the outcome
   /// ([`InstallOutcome::failed`]), and what needs it is not tried.
   pub fn keep_going(mut self, keep_going: bool) -> Self {
     self.keep_going = keep_going;
+    // A format chosen for one package that its release no longer offers
+    // fails that package, not the run.
+    self.formats.lenient = keep_going;
     self
   }
 
@@ -337,8 +379,10 @@ impl Session {
       .layout
       .unavailable_locations()
       .into_iter()
-      .find(|(kind, _)| kinds.contains(kind))
-    {
+      // A format with a directory of its own is part of "the plugins".
+      .find(|(kind, _)| {
+        kinds.contains(kind) || (kind.format().is_some() && kinds.contains(&LocationKind::Plugins))
+      }) {
       Some((kind, path)) => Err(Error::LocationUnavailable { kind, path }),
       None => Ok(()),
     }
@@ -529,6 +573,11 @@ impl Session {
   // --------------------------------------------------------------- search --
 
   pub fn search(&self, query: &str) -> Result<Vec<SearchResult>> {
+    self.search_filtered(query, &SearchFilter::default())
+  }
+
+  /// [`Session::search`], keeping only what `filter` keeps.
+  pub fn search_filtered(&self, query: &str, filter: &SearchFilter) -> Result<Vec<SearchResult>> {
     let index = self.index()?;
     let state = crate::state::load(&self.layout)?;
     Ok(
@@ -554,6 +603,7 @@ impl Session {
               .collect(),
           }
         })
+        .filter(|result| filter.keeps(result))
         .collect(),
     )
   }
@@ -566,6 +616,17 @@ impl Session {
     let manifest = &entry.manifest;
     let state = crate::state::load(&self.layout)?;
     let installed = state.get(id);
+    let plugins = |formats: &mut dyn Iterator<Item = &Format>| -> BTreeSet<Format> {
+      formats
+        .filter(|f| crate::formats::is_choosable(f))
+        .cloned()
+        .collect()
+    };
+    let shown_formats = crate::formats::shown(
+      &plugins(&mut entry.formats_for(&self.target).iter()),
+      &plugins(&mut installed.iter().flat_map(|p| p.formats.iter())),
+      self.formats.preference.as_ref(),
+    );
 
     Ok(PackageInfo {
       id: manifest.id.to_string(),
@@ -594,6 +655,11 @@ impl Session {
       target: self.target.to_string(),
       registry: entry.registry.clone(),
       installed_version: installed.map(|p| p.version.to_string()),
+      image: entry.manifest.image.as_ref().map(ToString::to_string),
+      installed_formats: installed
+        .map(|p| p.formats.iter().map(ToString::to_string).collect())
+        .unwrap_or_default(),
+      shown_formats: shown_formats.iter().map(ToString::to_string).collect(),
       files: installed
         .map(|p| {
           p.files
@@ -642,6 +708,59 @@ impl Session {
   }
 
   // ----------------------------------------------------------------- list --
+
+  /// A picture of package `id`, fetched once and kept in the cache: where
+  /// it is on disk, or `None` when the package has none, the session is
+  /// offline and none is kept, or what arrived is not a picture.
+  ///
+  /// Nothing checks it against a digest, since no source publishes one: it
+  /// is shown and never installed. So it is bounded in size, asked for once
+  /// and impatiently, and kept only if its first bytes say PNG, JPEG, GIF or
+  /// WebP — never SVG, which is a document rather than a picture.
+  pub async fn image(&self, id: &PackageId) -> Result<Option<PathBuf>> {
+    const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+    let index = self.index()?;
+    let Some(url) = index.get(id)?.manifest.image.clone() else {
+      return Ok(None);
+    };
+    if url.scheme() != "https" {
+      return Ok(None);
+    }
+    // Nothing is fetched to, or created under, a cache on a disk that is
+    // not there: that would fill the disk underneath its mount point.
+    if self.require_locations(&[LocationKind::Cache]).is_err() {
+      return Ok(None);
+    }
+    let name = {
+      use sha2::Digest;
+      luthier_manifest::Sha256Hash::from_bytes(sha2::Sha256::digest(url.as_str().as_bytes()).into())
+        .to_string()
+    };
+    let dir = self.layout.image_cache_dir();
+    // Named with the extension of what it is: a reader that picks its
+    // decoder by the name, as Slint's does, opens nothing without one.
+    if let Some(kept) = PICTURE_EXTENSIONS
+      .iter()
+      .map(|extension| dir.join(format!("{name}.{extension}")))
+      .find(|path| path.is_file())
+    {
+      return Ok(Some(kept));
+    }
+    if self.offline {
+      return Ok(None);
+    }
+    let bytes = Downloader::new(self.layout.artifact_cache_dir())
+      .impatient()
+      .get(&url, MAX_IMAGE_BYTES)
+      .await?;
+    let Some(extension) = picture_extension(&bytes) else {
+      return Ok(None);
+    };
+    let path = dir.join(format!("{name}.{extension}"));
+    fsutil::ensure_dir(&dir)?;
+    fsutil::write_atomic(&path, &bytes)?;
+    Ok(Some(path))
+  }
 
   pub fn list(&self) -> Result<Vec<InstalledSummary>> {
     let state = crate::state::load(&self.layout)?;
@@ -754,6 +873,7 @@ impl Session {
         leaving: &leaving,
         held: purpose.held(),
         keep_installed,
+        formats: &self.formats,
       },
     )?;
     self.plan_from(resolution, request, leaving, prune, state)
@@ -819,6 +939,7 @@ impl Session {
             Disposition::Install => "install".into(),
             Disposition::Upgrade { from } => format!("upgrade from {from}"),
             Disposition::Satisfied => "already installed".into(),
+            Disposition::Reformat => "reinstall in other formats".into(),
           },
           reason: match package.reason {
             InstallReason::Explicit => "requested",
@@ -827,8 +948,20 @@ impl Session {
           .into(),
           download_bytes: package.artifact.and_then(|a| a.size),
           formats: package
+            .formats
+            .install
+            .iter()
+            .map(Format::to_string)
+            .collect(),
+          offered: package
             .artifact
-            .map(|a| a.provides.iter().map(Format::to_string).collect())
+            .map(|a| {
+              crate::formats::offered(a)
+                .iter()
+                .filter(|f| crate::formats::is_choosable(f))
+                .map(Format::to_string)
+                .collect()
+            })
             .unwrap_or_default(),
         })
         .collect(),
@@ -870,11 +1003,21 @@ impl Session {
   fn on_system(&self, resolution: &Resolution<'_>) -> Vec<AlreadyOnSystem> {
     resolution
       .to_install()
-      .filter_map(|package| Some((package.id(), package.artifact?)))
+      .filter_map(|package| Some((package, package.artifact?)))
       // The installer's own choice of rules: an artifact that defers to its
       // archive installs what the archive holds, whatever it declares.
       .filter(|(_, artifact)| !artifact.derive_install)
-      .flat_map(|(id, artifact)| self.already_on_system(&self.first_walk, id, &artifact.install))
+      .flat_map(|(package, artifact)| {
+        // Only what it installs in: a copy of a format nobody chose is no
+        // second copy.
+        let rules: Vec<luthier_manifest::InstallRule> = artifact
+          .install
+          .iter()
+          .filter(|rule| package.formats.installs(&rule.format))
+          .cloned()
+          .collect();
+        self.already_on_system(&self.first_walk, package.id(), &rules)
+      })
       .collect()
   }
 
@@ -897,7 +1040,12 @@ impl Session {
       return Ok(None);
     }
     for package in &resolution.order {
-      if !matches!(package.disposition, Disposition::Upgrade { .. }) {
+      // A change of formats places the package again too, replacing the
+      // bundles it keeps along with adding or dropping the others.
+      if !matches!(
+        package.disposition,
+        Disposition::Upgrade { .. } | Disposition::Reformat
+      ) {
         continue;
       }
       let Some(installed) = state.get(package.id()) else {
@@ -1166,6 +1314,7 @@ impl Session {
         leaving,
         held: purpose.held(),
         keep_installed,
+        formats: &self.formats,
       },
     )?;
     purpose.record_reasons(&mut resolution, guard.state());
@@ -1273,6 +1422,7 @@ impl Session {
       // be removed and so its members become orphans when it goes (§49).
       let Some(artifact) = package.artifact else {
         let record = InstalledPackage {
+          chosen_formats: None,
           id: package.id().clone(),
           name: package.entry.manifest.name.clone(),
           version: package.version.clone(),
@@ -1329,6 +1479,10 @@ impl Session {
 
       installed.push(InstalledSummary::from(&record));
       on_system.extend(found);
+      let previous = guard.state().get(package.id()).cloned();
+      let superseded = previous
+        .map(|previous| superseded_entries(previous.files, &record.files))
+        .unwrap_or_default();
       guard
         .state_mut()
         .packages
@@ -1336,6 +1490,20 @@ impl Session {
       // Commit after each package so an interruption cannot lose the
       // record of something that is genuinely on disk.
       guard.commit()?;
+      // What the package had and no longer installs: a format no longer
+      // chosen, or a file a new release renamed. Placing the new files
+      // replaced only what they overwrite, so the rest would stay on disk
+      // with nothing recording it. Deleted the way `remove` deletes, after
+      // the new record is committed, so a failure here costs a stray file
+      // rather than the package.
+      for kept in self.delete_entries(&superseded) {
+        warnings.push(format!(
+          "{}: kept {} ({})",
+          package.id(),
+          kept.path,
+          kept.reason
+        ));
+      }
     }
 
     if unsaved {
@@ -1364,6 +1532,39 @@ impl Session {
     })
   }
 
+  /// Deletes `entries` the way `remove` does, last first, and says what it
+  /// kept: anything changed since it was installed, and anything recorded
+  /// outside a managed directory, which a damaged state file could name.
+  /// Best effort: these are files a package no longer has, and failing to
+  /// delete one is reported, not raised.
+  fn delete_entries(&self, entries: &[InstalledEntry]) -> Vec<KeptFile> {
+    let mut kept = Vec::new();
+    for entry in entries.iter().rev() {
+      let path = entry.path();
+      let outside = !self.layout.is_managed_location(path)
+        || matches!(entry, InstalledEntry::Bundle { contents, .. }
+          if contents.iter().any(|f| !install::is_plain_relative(&f.path)));
+      if outside {
+        kept.push(KeptFile {
+          path: path.display().to_string(),
+          reason: "outside every managed directory".into(),
+        });
+        continue;
+      }
+      match install::remove_entry(entry) {
+        Ok(left) => kept.extend(left.into_iter().map(|k| KeptFile {
+          path: k.path.display().to_string(),
+          reason: k.reason,
+        })),
+        Err(error) => kept.push(KeptFile {
+          path: path.display().to_string(),
+          reason: error.to_string(),
+        }),
+      }
+    }
+    kept
+  }
+
   /// Fetches, unpacks and places one package in a transaction of its own,
   /// and returns what to record, with what of it a system directory already
   /// holds. What fails in here fails for this package alone — the
@@ -1378,6 +1579,17 @@ impl Session {
     progress: &mut dyn Progress,
     warnings: &mut Vec<String>,
   ) -> Result<(InstalledPackage, Vec<AlreadyOnSystem>)> {
+    // Let through by `--keep-going` to fail here, alone and before its
+    // download, rather than the whole resolution.
+    if package.formats.matches_nothing(artifact) {
+      return Err(Error::Resolve(ResolveError::NoChosenFormat {
+        id: package.id().clone(),
+        offered: crate::formats::offered(artifact)
+          .into_iter()
+          .filter(crate::formats::is_choosable)
+          .collect(),
+      }));
+    }
     let fetched = downloader
       .fetch(
         &artifact.source.url,
@@ -1455,6 +1667,27 @@ impl Session {
       &artifact.install
     };
 
+    // Only the formats chosen for it, where anything chose; a package
+    // nobody narrowed installs every rule, including a format its source
+    // did not claim. A release whose rules are read from its archive may
+    // not hold one that was chosen: then it is refused rather than
+    // recorded as a package of nothing.
+    let chosen: Vec<luthier_manifest::InstallRule> = rules
+      .iter()
+      .filter(|rule| package.formats.installs(&rule.format))
+      .cloned()
+      .collect();
+    if chosen.is_empty() && !rules.is_empty() && content.is_none() {
+      let mut offered: Vec<Format> = rules.iter().map(|rule| rule.format.clone()).collect();
+      offered.sort();
+      offered.dedup();
+      return Err(Error::Resolve(ResolveError::NoChosenFormat {
+        id: package.id().clone(),
+        offered,
+      }));
+    }
+    let rules = chosen.as_slice();
+
     let mut items =
       install::plan(&self.layout, &extract_root, rules, package.id(), state).map_err(named)?;
     if let Some(content) = &content {
@@ -1493,6 +1726,11 @@ impl Session {
         formats.dedup();
         formats
       },
+      chosen_formats: package
+        .formats
+        .chosen
+        .as_ref()
+        .map(|chosen| chosen.iter().cloned().collect()),
       content: package.entry.manifest.content.clone(),
       artifacts: vec![ArtifactRecord {
         url: artifact.source.url.to_string(),
@@ -1511,17 +1749,28 @@ impl Session {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
     let state = crate::state::load(&self.layout)?;
     let mut packages = Vec::new();
-    let stranded = self.stranded_by_removing(ids, &state);
+    // Only what goes entirely strands anything: a package that keeps some
+    // formats keeps playing, as `remove` finds again.
+    let mut full = Vec::new();
 
     for id in ids {
       let installed = state
         .get(id)
         .ok_or_else(|| Error::State(StateError::NotInstalled { id: id.clone() }))?;
-      let dependents: Vec<PackageId> = state
-        .dependents_of(id)
-        .into_iter()
-        .filter(|d| !ids.contains(d))
-        .collect();
+      let partial = self.removing_formats(installed)?;
+      if partial.is_none() {
+        full.push(id.clone());
+      }
+      // Taking some formats leaves the package for whatever needs it.
+      let dependents: Vec<PackageId> = if partial.is_some() {
+        Vec::new()
+      } else {
+        state
+          .dependents_of(id)
+          .into_iter()
+          .filter(|d| !ids.contains(d))
+          .collect()
+      };
 
       packages.push(RemovalTarget {
         id: id.to_string(),
@@ -1530,12 +1779,26 @@ impl Session {
         files: installed
           .files
           .iter()
+          .filter(|entry| match &partial {
+            Some(formats) => self
+              .entry_format(entry)
+              .is_some_and(|format| formats.contains(&format)),
+            None => true,
+          })
           .map(|f| f.path().display().to_string())
           .collect(),
+        formats: installed
+          .formats
+          .iter()
+          .filter(|f| crate::formats::is_choosable(f))
+          .map(ToString::to_string)
+          .collect(),
+        removing: partial.iter().flatten().map(ToString::to_string).collect(),
         blocked_by: dependents.iter().map(ToString::to_string).collect(),
       });
     }
 
+    let stranded = self.stranded_by_removing(&full, &state);
     Ok(RemovalPlan {
       packages,
       stranded,
@@ -1563,6 +1826,56 @@ impl Session {
         engines: found.engines.iter().map(ToString::to_string).collect(),
       })
       .collect()
+  }
+
+  /// Which plugin format `entry` was installed as, from the root it sits
+  /// under. Content and anything outside the plugin roots is none.
+  fn entry_format(&self, entry: &InstalledEntry) -> Option<Format> {
+    self
+      .layout
+      .plugin_roots()
+      .find(|(_, root)| entry.path().strip_prefix(root).is_ok())
+      .map(|(format, _)| format.clone())
+  }
+
+  /// The formats a removal takes from `installed`: `None` for all of it,
+  /// which is a removal of the package. Taken from the formats the user
+  /// chose for the command ([`Session::formats`]); naming every format it
+  /// has, or none, removes the package.
+  fn removing_formats(&self, installed: &InstalledPackage) -> Result<Option<BTreeSet<Format>>> {
+    let Some(chosen) = self
+      .formats
+      .per_package
+      .get(&installed.id)
+      .or(self.formats.chosen.as_ref())
+      .filter(|chosen| !chosen.is_empty())
+    else {
+      return Ok(None);
+    };
+    let has: BTreeSet<Format> = installed
+      .formats
+      .iter()
+      .filter(|f| crate::formats::is_choosable(f))
+      .cloned()
+      .collect();
+    // Formats were named for a package that has none to take, a library or
+    // a pack: removing all of it is not what was asked.
+    if has.is_empty() {
+      return Err(Error::InvalidArgument(format!(
+        "{} is installed in no plugin format, so none can be taken from it; remove it whole",
+        installed.id
+      )));
+    }
+    let taking: BTreeSet<Format> = has.intersection(chosen).cloned().collect();
+    if taking.is_empty() {
+      return Err(Error::InvalidArgument(format!(
+        "{} is not installed as {}; it is installed as {}",
+        installed.id,
+        join_formats(chosen),
+        join_formats(&has)
+      )));
+    }
+    Ok((taking != has && !taking.is_empty()).then_some(taking))
   }
 
   /// Removes packages, deleting only files it recorded installing (§20, §21).
@@ -1614,6 +1927,9 @@ impl Session {
         .cloned()
         .ok_or_else(|| Error::State(StateError::NotInstalled { id: (*id).clone() }))?;
 
+      // Taking some of its formats leaves the package installed, so
+      // nothing that needs it loses it.
+      let partial = self.removing_formats(&installed)?;
       // §23: never take a package that something else still needs.
       let dependents: Vec<PackageId> = guard
         .state()
@@ -1621,7 +1937,7 @@ impl Session {
         .into_iter()
         .filter(|d| !targets.contains(&d))
         .collect();
-      if !dependents.is_empty() && !force {
+      if partial.is_none() && !dependents.is_empty() && !force {
         return Err(Error::State(StateError::StillRequired {
           id: (*id).clone(),
           dependents,
@@ -1652,11 +1968,32 @@ impl Session {
         }
       }
 
-      planned.push(installed);
+      planned.push((installed, partial));
     }
 
-    for installed in planned {
-      for entry in installed.files.iter().rev() {
+    // A package that keeps some formats stays installed, and with it
+    // whatever it plays.
+    let full: Vec<PackageId> = planned
+      .iter()
+      .filter(|(_, partial)| partial.is_none())
+      .map(|(installed, _)| installed.id.clone())
+      .collect();
+    let stranded = if full.len() == planned.len() {
+      stranded
+    } else {
+      self.stranded_by_removing(&full, guard.state())
+    };
+
+    let mut reduced = Vec::new();
+    for (installed, partial) in planned {
+      let (going, staying): (Vec<&InstalledEntry>, Vec<&InstalledEntry>) =
+        installed.files.iter().partition(|entry| match &partial {
+          Some(formats) => self
+            .entry_format(entry)
+            .is_some_and(|format| formats.contains(&format)),
+          None => true,
+        });
+      for entry in going.into_iter().rev() {
         let path = entry.path();
 
         if !self.layout.is_managed_location(path) {
@@ -1675,6 +2012,25 @@ impl Session {
         }
       }
 
+      if let Some(formats) = &partial {
+        let mut left = installed.clone();
+        left.files = staying.into_iter().cloned().collect();
+        left.formats.retain(|format| !formats.contains(format));
+        // What is left is what the user now has chosen: an upgrade must
+        // not bring back what they just removed.
+        left.chosen_formats = Some(
+          left
+            .formats
+            .iter()
+            .filter(|f| crate::formats::is_choosable(f))
+            .cloned()
+            .collect(),
+        );
+        reduced.push(InstalledSummary::from(&left));
+        guard.state_mut().packages.insert(left.id.clone(), left);
+        guard.commit()?;
+        continue;
+      }
       removed.push(InstalledSummary::from(&installed));
       guard.state_mut().packages.remove(&installed.id);
       // Committed per package, as `install_at` does and for the same
@@ -1685,6 +2041,7 @@ impl Session {
 
     Ok(RemoveOutcome {
       removed,
+      reduced,
       kept_files,
       stranded,
       no_longer_installed: Vec::new(),
@@ -1947,6 +2304,7 @@ impl Session {
           leaving: &NO_PACKAGES,
           held,
           keep_installed: false,
+          formats: &self.formats,
         },
       )
     };
@@ -2243,9 +2601,7 @@ impl Session {
     }
 
     let dir = self.layout.artifact_cache_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-      return Ok(Vec::new());
-    };
+    let entries = std::fs::read_dir(&dir).into_iter().flatten();
 
     let mut out = Vec::new();
     for entry in entries.flatten() {
@@ -2276,7 +2632,32 @@ impl Session {
         } else {
           wanted.get(&digest).cloned().unwrap_or_default()
         },
+        picture: false,
       });
+    }
+    // Packages' pictures, which no package holds: shown, never installed,
+    // and fetched again when next shown.
+    if let Ok(pictures) = std::fs::read_dir(self.layout.image_cache_dir()) {
+      for entry in pictures.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+          continue;
+        };
+        if !metadata.is_file() {
+          continue;
+        }
+        let path = entry.path();
+        out.push(CacheEntry {
+          sha256: path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+          path,
+          bytes: metadata.len(),
+          partial: false,
+          used_by: Vec::new(),
+          picture: true,
+        });
+      }
     }
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.sha256.cmp(&b.sha256)));
     Ok(out)
@@ -2673,6 +3054,7 @@ impl Session {
             leaving: &leaving,
             held: &NO_PACKAGES,
             keep_installed: true,
+            formats: &self.formats,
           },
         )?;
         let mut reached: BTreeSet<&PackageId> = resolution
@@ -2892,6 +3274,22 @@ impl Storage {
     self.home.clone().with_locations(&config.locations)
   }
 
+  /// The plugin formats installed when nothing else decides, as
+  /// `config.json` holds them: `None` for every format a package offers.
+  pub fn formats(&self) -> Result<Option<Vec<Format>>> {
+    Ok(Config::load(&self.home)?.formats)
+  }
+
+  /// Sets the formats installed when nothing else decides, or with `None`
+  /// goes back to every format offered. Changes nothing installed: a
+  /// package keeps its formats until it is installed again.
+  pub fn set_formats(&self, formats: Option<BTreeSet<Format>>) -> Result<Option<Vec<Format>>> {
+    let mut config = Config::load(&self.home)?;
+    config.formats = formats.map(|formats| formats.into_iter().collect());
+    config.save(&self.home)?;
+    Ok(config.formats)
+  }
+
   /// Every movable part and where it is now.
   pub fn show(&self) -> Result<Vec<LocationSummary>> {
     let config = Config::load(&self.home)?;
@@ -2916,9 +3314,21 @@ impl Storage {
     match kind {
       LocationKind::Cache => vec![layout.cache_dir().to_path_buf()],
       LocationKind::Libraries => vec![layout.library_root().to_path_buf()],
+      // Less any format that has a directory of its own: moving the rest
+      // does not move it.
       LocationKind::Plugins => layout
         .plugin_roots()
+        .filter(|(format, _)| {
+          !LocationKind::ALL.into_iter().any(|kind| {
+            kind.format().as_ref() == Some(*format) && layout.locations().get(kind).is_some()
+          })
+        })
         .map(|(_, root)| root.to_path_buf())
+        .collect(),
+      LocationKind::Clap | LocationKind::Vst3 | LocationKind::Lv2 => kind
+        .format()
+        .and_then(|format| layout.plugin_root(&format).map(Path::to_path_buf))
+        .into_iter()
         .collect(),
     }
   }
@@ -2983,9 +3393,12 @@ impl Storage {
     let Some(chosen) = after.locations().get(kind) else {
       return Ok(());
     };
+    // A format with no directory of its own is part of `plugins`, not a
+    // location beside it.
     let others = LocationKind::ALL
       .into_iter()
       .filter(|other| *other != kind)
+      .filter(|other| other.format().is_none() || after.locations().get(*other).is_some())
       .flat_map(|other| Self::roots(after, other))
       .chain([
         after.data_dir().to_path_buf(),
@@ -3067,13 +3480,15 @@ impl ArtifactSizes {
     let mut total = 0;
     let mut largest = 0;
     let mut by_root = BTreeMap::new();
-    for artifact in resolution.to_install().filter_map(|p| p.artifact) {
-      let Some(size) = artifact.size else {
+    for package in resolution.to_install() {
+      let Some(size) = package.artifact.and_then(|a| a.size) else {
         continue;
       };
       total += size;
       largest = largest.max(size);
-      *by_root.entry(Self::root_of(artifact, layout)).or_default() += size;
+      *by_root
+        .entry(Self::root_of(&package.formats.install, layout))
+        .or_default() += size;
     }
     Self {
       total,
@@ -3082,14 +3497,14 @@ impl ArtifactSizes {
     }
   }
 
-  /// Where most of an artifact's bytes land. Content goes to the library
-  /// root; a plugin to the root of the first format this build installs.
-  fn root_of(artifact: &luthier_manifest::Artifact, layout: &Layout) -> PathBuf {
-    if artifact.provides.contains(&Format::Library) {
+  /// Where most of a package installed in `formats` lands. Content goes to
+  /// the library root; a plugin to the root of the first format it is
+  /// installed in, which may be on a disk of its own.
+  fn root_of(formats: &BTreeSet<Format>, layout: &Layout) -> PathBuf {
+    if formats.contains(&Format::Library) {
       return layout.library_root().to_path_buf();
     }
-    artifact
-      .provides
+    formats
       .iter()
       .find_map(|format| layout.plugin_root(format))
       .unwrap_or(layout.data_dir())
@@ -3209,6 +3624,61 @@ pub enum Prepare<'a> {
   Autoremove,
 }
 
+/// What a search keeps besides matching its query. Each set left empty
+/// keeps everything; within a set any one value is enough.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilter {
+  /// Offers at least one of these formats for this machine.
+  pub formats: BTreeSet<Format>,
+  pub categories: BTreeSet<luthier_manifest::Category>,
+  pub kinds: BTreeSet<luthier_manifest::PackageKind>,
+  /// Installed (`true`) or not (`false`).
+  pub installed: Option<bool>,
+}
+
+impl SearchFilter {
+  pub fn keeps(&self, result: &SearchResult) -> bool {
+    let any = |wanted: &[String], have: &[String]| {
+      wanted.is_empty() || have.iter().any(|h| wanted.contains(h))
+    };
+    let formats: Vec<String> = self.formats.iter().map(ToString::to_string).collect();
+    let categories: Vec<String> = self.categories.iter().map(ToString::to_string).collect();
+    let kinds: Vec<String> = self.kinds.iter().map(ToString::to_string).collect();
+    any(&formats, &result.formats)
+      && any(&categories, std::slice::from_ref(&result.category))
+      && any(&kinds, std::slice::from_ref(&result.kind))
+      && self
+        .installed
+        .is_none_or(|installed| installed == result.installed.is_some())
+  }
+
+  /// Every value each set can hold, for a front end to offer.
+  pub fn choices() -> SearchChoices {
+    SearchChoices {
+      formats: [Format::Clap, Format::Vst3, Format::Lv2, Format::Library]
+        .iter()
+        .map(ToString::to_string)
+        .collect(),
+      categories: luthier_manifest::Category::KNOWN
+        .iter()
+        .map(ToString::to_string)
+        .collect(),
+      kinds: luthier_manifest::PackageKind::KNOWN
+        .iter()
+        .map(ToString::to_string)
+        .collect(),
+    }
+  }
+}
+
+/// What [`SearchFilter`] can filter on, by name.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchChoices {
+  pub formats: Vec<String>,
+  pub categories: Vec<String>,
+  pub kinds: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchResult {
   pub id: String,
@@ -3240,9 +3710,17 @@ pub struct PackageInfo {
   pub latest_version: Option<String>,
   pub available_versions: Vec<String>,
   pub formats: Vec<String>,
+  /// A picture of it, to fetch with [`Session::image`].
+  pub image: Option<String>,
   pub target: String,
   pub registry: String,
   pub installed_version: Option<String>,
+  /// The formats it is installed in, when it is.
+  pub installed_formats: Vec<String>,
+  /// The plugin formats a front end shows as chosen
+  /// ([`crate::formats::shown`]), to hand back with what the user ticked
+  /// to [`crate::formats::from_ticks`].
+  pub shown_formats: Vec<String>,
   /// Where Luthier put it: one path per file or bundle it installed. Empty
   /// when it is not installed. Sample libraries live in a hidden directory,
   /// and this is how a user finds the folder to open in a player.
@@ -3310,7 +3788,11 @@ pub struct InstallStep {
   pub action: String,
   pub reason: String,
   pub download_bytes: Option<u64>,
+  /// The formats it installs in: what was chosen, or kept, or offered.
   pub formats: Vec<String>,
+  /// The plugin formats its release offers, which a front end asks the
+  /// user to choose from when there is more than one.
+  pub offered: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3492,6 +3974,10 @@ pub struct CacheEntry {
   pub partial: bool,
   /// Installed packages that recorded this digest. Empty means nothing wants it.
   pub used_by: Vec<String>,
+  /// A package's picture, named by the digest of its URL, which nothing
+  /// holds.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub picture: bool,
 }
 
 /// What `clean_cache` removed, or would have.
@@ -3679,6 +4165,13 @@ pub struct RemovalTarget {
   pub name: String,
   pub version: String,
   pub files: Vec<String>,
+  /// The plugin formats it is installed in, which a front end asks the user
+  /// to choose from when there is more than one.
+  pub formats: Vec<String>,
+  /// The formats this removal takes, when it takes only some: the package
+  /// stays installed in the rest. Empty when it goes entirely.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub removing: Vec<String>,
   /// Installed packages that still need this one.
   pub blocked_by: Vec<String>,
 }
@@ -3725,6 +4218,10 @@ pub struct KeptFile {
 #[derive(Debug, Clone, Serialize)]
 pub struct RemoveOutcome {
   pub removed: Vec<InstalledSummary>,
+  /// Packages that lost some formats and stay installed in the rest, as
+  /// they now are.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub reduced: Vec<InstalledSummary>,
   /// Files left in place because they were changed, added or replaced after
   /// installation. Only those: the rest of a bundle they sit in is removed.
   pub kept_files: Vec<KeptFile>,
@@ -3908,9 +4405,66 @@ struct Survey {
   held: BTreeSet<PackageId>,
 }
 
+/// The entries of `previous` that `current` no longer records, by path.
+fn superseded_entries(
+  previous: Vec<InstalledEntry>,
+  current: &[InstalledEntry],
+) -> Vec<InstalledEntry> {
+  let kept: BTreeSet<&Path> = current.iter().map(InstalledEntry::path).collect();
+  previous
+    .into_iter()
+    .filter(|entry| !kept.contains(entry.path()))
+    .collect()
+}
+
+fn join_formats(formats: &BTreeSet<Format>) -> String {
+  formats
+    .iter()
+    .map(ToString::to_string)
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+/// The extensions [`picture_extension`] gives.
+const PICTURE_EXTENSIONS: [&str; 4] = ["png", "jpg", "gif", "webp"];
+
+/// The extension of the picture `bytes` start as, PNG, JPEG, GIF or WebP;
+/// `None` for anything else.
+fn picture_extension(bytes: &[u8]) -> Option<&'static str> {
+  if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    Some("png")
+  } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+    Some("jpg")
+  } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+    Some("gif")
+  } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    Some("webp")
+  } else {
+    None
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_picture_is_named_by_what_it_is() {
+    assert_eq!(picture_extension(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+    assert_eq!(picture_extension(&[0xff, 0xd8, 0xff, 0xe0]), Some("jpg"));
+    assert_eq!(picture_extension(b"GIF89a..."), Some("gif"));
+    assert_eq!(picture_extension(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+  }
+
+  #[test]
+  fn anything_but_a_picture_has_no_picture_extension() {
+    assert_eq!(
+      picture_extension(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+      None
+    );
+    assert_eq!(picture_extension(b"<!doctype html>"), None);
+    assert_eq!(picture_extension(b"RIFF\0\0\0\0WAVE"), None);
+    assert_eq!(picture_extension(b""), None);
+  }
   use crate::config::RegistryConfig;
   use luthier_manifest::Sha256Hash;
 
@@ -3937,6 +4491,7 @@ mod tests {
     guard.state_mut().packages.insert(
       id.clone(),
       InstalledPackage {
+        chosen_formats: None,
         name: id.to_string(),
         id,
         version: Version::new(1, 0, 0),
@@ -4202,6 +4757,120 @@ mod tests {
     let plan = session.plan_import(&empty_env_file(), true).unwrap();
     assert!(plan.prune.is_empty(), "{:?}", plan.prune);
     assert!(plan.prune_withheld.is_some());
+  }
+
+  #[test]
+  fn a_package_is_charged_to_the_disk_of_the_format_it_installs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let vst3 = dir.path().join("big-disk");
+    let layout = Layout::rooted_at(dir.path()).with_locations(&crate::layout::Locations {
+      vst3: Some(vst3.clone()),
+      ..Default::default()
+    });
+    let only_vst3 = BTreeSet::from([Format::Vst3]);
+    assert_eq!(ArtifactSizes::root_of(&only_vst3, &layout), vst3);
+    let only_clap = BTreeSet::from([Format::Clap]);
+    assert_eq!(
+      ArtifactSizes::root_of(&only_clap, &layout),
+      layout.plugin_root(&Format::Clap).unwrap()
+    );
+  }
+
+  #[test]
+  fn content_is_charged_to_the_library_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::rooted_at(dir.path());
+    let formats = BTreeSet::from([Format::Clap, Format::Library]);
+    assert_eq!(
+      ArtifactSizes::root_of(&formats, &layout),
+      layout.library_root()
+    );
+  }
+
+  fn manifest_with_image(image: &str) -> String {
+    format!(
+      "schema = 1\nid = \"pictured\"\nname = \"Pictured\"\nkind = \"plugin\"\n\
+       category = \"instrument\"\ntags = [\"synthesizer\"]\n\
+       description = \"Test package pictured.\"\n\
+       image = \"{image}\"\n\
+       license = {{ kind = \"open-source\", spdx = \"GPL-3.0-or-later\" }}\n\
+       \n[[releases]]\nversion = \"1.0.0\"\n"
+    )
+  }
+
+  const IMAGE_URL: &str = "https://example.invalid/pictured.jpg";
+
+  fn image_name() -> String {
+    use sha2::Digest;
+    Sha256Hash::from_bytes(sha2::Sha256::digest(IMAGE_URL.as_bytes()).into()).to_string()
+  }
+
+  #[tokio::test]
+  async fn a_kept_picture_is_found_under_the_extension_of_what_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_reading(
+      dir.path(),
+      &[("pictured.toml", &manifest_with_image(IMAGE_URL))],
+    )
+    .offline(true);
+    let images = session.layout.image_cache_dir();
+    std::fs::create_dir_all(&images).unwrap();
+    let kept = images.join(format!("{}.jpg", image_name()));
+    std::fs::write(&kept, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+
+    let found = session
+      .image(&PackageId::new("pictured").unwrap())
+      .await
+      .unwrap();
+    assert_eq!(found, Some(kept));
+  }
+
+  #[tokio::test]
+  async fn offline_with_no_picture_kept_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_reading(
+      dir.path(),
+      &[("pictured.toml", &manifest_with_image(IMAGE_URL))],
+    )
+    .offline(true);
+    let found = session
+      .image(&PackageId::new("pictured").unwrap())
+      .await
+      .unwrap();
+    assert_eq!(found, None);
+    assert!(!session.layout.image_cache_dir().exists());
+  }
+
+  #[tokio::test]
+  async fn no_picture_is_fetched_into_a_cache_whose_disk_is_not_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let readable = dir.path().join("readable");
+    std::fs::create_dir_all(&readable).unwrap();
+    std::fs::write(
+      readable.join("pictured.toml"),
+      manifest_with_image(IMAGE_URL),
+    )
+    .unwrap();
+    let unmounted = dir.path().join("unmounted/cache");
+    let layout = Layout::rooted_at(dir.path()).with_locations(&crate::layout::Locations {
+      cache: Some(unmounted.clone()),
+      ..Default::default()
+    });
+    let config = Config {
+      registries: vec![RegistryConfig::new(
+        "first",
+        RegistrySource::Path { path: readable },
+      )],
+      ..Config::default()
+    };
+    let session = Session::new(layout, config).unwrap();
+
+    let found = session
+      .image(&PackageId::new("pictured").unwrap())
+      .await
+      .unwrap();
+    assert_eq!(found, None);
+    assert!(!unmounted.exists(), "the mount point was not created");
   }
 
   #[test]

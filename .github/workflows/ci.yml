@@ -109,18 +109,25 @@ jobs:
       # into the script.
       - name: Package
         run: |
-          cargo build --locked -p luthier-cli
+          cargo build --locked -p luthier-cli -p luthier-gui
           version=$(packaging/version.sh)
-          packaging/package.sh target/debug/luthier "$version" "$ARCH-unknown-linux-gnu"
+          packaging/package.sh target/debug/luthier "$version" "$ARCH-unknown-linux-gnu" target/debug/luthier-gui
           packaging/install-script.sh "$version" "$ARCH"
 
-      - name: The .deb installs and removes
+      # The command line alone, then the desktop app with it, which brings
+      # in the display libraries it names; removing the command line takes
+      # the app too, since the app depends on it.
+      - name: The .debs install and remove
         run: |
-          sudo apt-get install -y "./luthier-$ARCH-linux.deb"
+          sudo apt-get install -y "./luthier-cli-$ARCH-linux.deb"
           luthier --version
-          dpkg -L luthier | grep -qx /usr/share/man/man1/luthier.1.gz
-          sudo apt-get remove -y luthier
-          test ! -e /usr/bin/luthier
+          dpkg -L luthier-cli | grep -qx /usr/share/man/man1/luthier.1.gz
+          test ! -e /usr/bin/luthier-gui
+          sudo apt-get install -y "./luthier-$ARCH-linux.deb"
+          test -x /usr/bin/luthier-gui
+          test -f /usr/share/applications/io.github.savashn.Luthier.desktop
+          sudo apt-get remove -y luthier-cli
+          test ! -e /usr/bin/luthier && test ! -e /usr/bin/luthier-gui
 
       # No repositories: the package has no dependencies, so their metadata
       # would only make the step slow and fail when a mirror does. Removing it
@@ -128,10 +135,10 @@ jobs:
       - name: The .rpm installs and removes on Fedora
         run: |
           docker run --rm -v "$PWD:/o:ro" fedora:latest sh -ec "
-            dnf install -y -q --disablerepo='*' /o/luthier-$ARCH-linux.rpm
+            dnf install -y -q --disablerepo='*' /o/luthier-cli-$ARCH-linux.rpm
             luthier --version
-            dnf remove -y -q --disablerepo='*' luthier
-            test ! -e /usr/share/doc/luthier && test ! -e /usr/share/licenses/luthier"
+            dnf remove -y -q --disablerepo='*' luthier-cli
+            test ! -e /usr/share/doc/luthier-cli && test ! -e /usr/share/licenses/luthier-cli"
 
       # Served from file://, which the script allows only for a mirror or a
       # test; the SHA-256 written into it is checked all the same.
@@ -146,7 +153,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: tarball-${{ matrix.arch }}
-          path: luthier-${{ matrix.arch }}-linux.tar.gz
+          path: luthier-cli-${{ matrix.arch }}-linux.tar.gz
           if-no-files-found: error
 
   # What the release's publish job does with both architectures' tarballs: one

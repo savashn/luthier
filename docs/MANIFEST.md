@@ -74,6 +74,7 @@ file wraps at 80 columns while the value stays a single line.
 | `content` | `library` only | What only an engine can play: `sfz`, `sf2`, `drumgizmo`. See [Content and engines](#content-and-engines). |
 | `description` | no | One or two sentences. Strongly recommended; search reads it. |
 | `homepage`, `repository`, `documentation` | no | URLs. `repository` is the source, which is frequently *not* where artifacts are published. |
+| `image` | no | An HTTPS URL of a picture of the package, such as a screenshot, which a front end may show. PNG, JPEG, GIF or WebP; never needed to install anything. The Open Audio Stack registry's `image` becomes this. |
 | `authors` | no | |
 | `license` | yes | See below. |
 | `releases` | yes, except for `external` | |

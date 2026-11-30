@@ -1,0 +1,1370 @@
+//! `luthier-gui`: a prototype desktop front end.
+//!
+//! Read-only for now: search, the installed list and a package's details.
+//! It calls `luthier_core::api` exactly as the CLI does and decides nothing
+//! the CLI does not; what it adds is a window and a keyboard map.
+
+mod worker;
+
+use clap::Parser;
+use luthier_core::api::{
+  AvailableUpdate, InstalledSummary, PackageInfo, SearchFilter, SearchResult,
+};
+use luthier_core::formats::Ticked;
+use luthier_core::layout::LocationKind;
+use luthier_manifest::Format;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use worker::{Action, Answer, Options, Request};
+
+slint::include_modules!();
+
+#[derive(Parser)]
+#[command(
+  name = "luthier-gui",
+  version,
+  about = "Luthier's desktop front end (prototype)"
+)]
+struct Args {
+  /// Read and write under this directory instead of the real locations,
+  /// as `luthier --root` does.
+  #[arg(long)]
+  root: Option<PathBuf>,
+  /// Read packages from this directory instead of the fixed sources.
+  #[arg(long, hide = true)]
+  registry_path: Option<PathBuf>,
+  /// Never use the network.
+  #[arg(long)]
+  offline: bool,
+}
+/// Which answer the window is waiting for. An answer carries the generation
+/// of the request it answers, and one older than the newest is dropped: the
+/// user has typed or moved on since.
+#[derive(Default)]
+struct Generations {
+  list: AtomicU64,
+  info: AtomicU64,
+  plan: AtomicU64,
+}
+
+impl Generations {
+  fn next(counter: &AtomicU64) -> u64 {
+    counter.fetch_add(1, Ordering::SeqCst) + 1
+  }
+
+  fn is_current(counter: &AtomicU64, generation: u64) -> bool {
+    counter.load(Ordering::SeqCst) == generation
+  }
+}
+
+/// The package whose details are shown, as far as acting on it needs.
+#[derive(Debug, Clone, Default)]
+struct Selected {
+  id: String,
+  name: String,
+  /// Plugin formats its release offers here.
+  offered: BTreeSet<Format>,
+  /// Plugin formats it is installed in; empty when it is not installed.
+  installed: BTreeSet<Format>,
+  /// Plugin formats ticked when it was shown, before anyone touched them.
+  shown: BTreeSet<Format>,
+  is_installed: bool,
+}
+
+/// An install or removal shown for confirmation, run once confirmed.
+#[derive(Debug, Clone)]
+struct Pending {
+  action: Action,
+  id: String,
+  name: String,
+  formats: Option<BTreeSet<Format>>,
+}
+
+/// What the window needs to ask and to judge answers, shared with the
+/// closures that deliver them.
+///
+/// Three workers, not one: a package's details may need its document
+/// fetched from the network, with retries, and an install takes as long as
+/// its download; neither may hold back the list the user is typing into.
+#[derive(Clone)]
+struct Front {
+  generations: Arc<Generations>,
+  lists: Sender<Request>,
+  details: Sender<Request>,
+  jobs: Sender<Request>,
+  selected: Arc<Mutex<Selected>>,
+  pending: Arc<Mutex<Option<Pending>>>,
+  /// Shown beside the status, so a window reading a scratch root says so.
+  location: Arc<str>,
+}
+
+impl Front {
+  fn send(&self, request: Request) {
+    let worker = match request {
+      Request::Info { .. } | Request::Image { .. } => &self.details,
+      Request::Plan { .. } | Request::Run { .. } => &self.jobs,
+      _ => &self.lists,
+    };
+    let _ = worker.send(request);
+  }
+
+  fn selected(&self) -> Selected {
+    self.selected.lock().map(|s| s.clone()).unwrap_or_default()
+  }
+}
+
+/// How long typing or moving the selection must pause before anything is
+/// asked: a burst of keys is one request, not one per key.
+const SETTLE: Duration = Duration::from_millis(150);
+
+fn main() -> Result<(), slint::PlatformError> {
+  let args = Args::parse();
+  let ui = AppWindow::new()?;
+  let (lists, list_receiver) = channel::<Request>();
+  let (details, detail_receiver) = channel::<Request>();
+  let (jobs, job_receiver) = channel::<Request>();
+  let options = Options {
+    root: args.root.clone(),
+    registry_path: args.registry_path,
+    offline: args.offline,
+  };
+  let front = Front {
+    generations: Arc::new(Generations::default()),
+    lists,
+    details,
+    jobs,
+    selected: Arc::default(),
+    pending: Arc::default(),
+    location: match &args.root {
+      Some(root) => format!("reading {}", root.display()).into(),
+      None => "".into(),
+    },
+  };
+
+  for receiver in [list_receiver, detail_receiver, job_receiver] {
+    let weak = ui.as_weak();
+    let front = front.clone();
+    worker::spawn(options.clone(), receiver, move |answer| {
+      let front = front.clone();
+      let _ = weak.upgrade_in_event_loop(move |ui| apply(&ui, answer, &front));
+    });
+  }
+
+  let choices = SearchFilter::choices();
+  let with_all = |all: &str, values: &[String]| {
+    let mut labels = vec![SharedString::from(all)];
+    labels.extend(values.iter().map(|v| SharedString::from(v.as_str())));
+    ModelRc::from(Rc::new(VecModel::from(labels)))
+  };
+  ui.set_categories(with_all("All categories", &choices.categories));
+  ui.set_kinds(with_all("All kinds", &choices.kinds));
+
+  let typing = Rc::new(Timer::default());
+  ui.on_query_edited({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    let typing = typing.clone();
+    move |_| {
+      let weak = weak.clone();
+      let front = front.clone();
+      typing.start(TimerMode::SingleShot, SETTLE, move || {
+        if let Some(ui) = weak.upgrade() {
+          request_page(&ui, &front);
+        }
+      });
+    }
+  });
+  ui.on_filters_changed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        request_page(&ui, &front);
+      }
+    }
+  });
+  ui.on_page_changed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move |_| {
+      if let Some(ui) = weak.upgrade() {
+        ui.set_has_detail(false);
+        request_page(&ui, &front);
+      }
+    }
+  });
+  let moving = Rc::new(Timer::default());
+  ui.on_current_changed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    let moving = moving.clone();
+    move |index| {
+      let Some(ui) = weak.upgrade() else { return };
+      let Some(row) = usize::try_from(index)
+        .ok()
+        .and_then(|i| ui.get_rows().row_data(i))
+      else {
+        return;
+      };
+      // Claimed now, so an answer for the row just left is already stale.
+      let generation = Generations::next(&front.generations.info);
+      let front = front.clone();
+      moving.start(TimerMode::SingleShot, SETTLE, move || {
+        front.send(Request::Info {
+          generation,
+          id: row.id.to_string(),
+        });
+      });
+    }
+  });
+  ui.on_ticks_changed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        let selected = front.selected();
+        ui.set_ticks_differ(selected.is_installed && ticked(&ui, &selected) != selected.installed);
+      }
+    }
+  });
+  ui.on_install_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        request_install(&ui, &front);
+      }
+    }
+  });
+  ui.on_remove_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        let selected = front.selected();
+        ask_plan(&ui, &front, Action::Remove, &selected, None);
+      }
+    }
+  });
+  ui.on_upgrade_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move |all| {
+      let Some(ui) = weak.upgrade() else { return };
+      let selected = if all {
+        Selected {
+          name: "every package installed by name".into(),
+          ..Selected::default()
+        }
+      } else {
+        front.selected()
+      };
+      ask_plan(&ui, &front, Action::Upgrade, &selected, None);
+    }
+  });
+  ui.on_autoremove_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        ask_plan(&ui, &front, Action::Autoremove, &Selected::default(), None);
+      }
+    }
+  });
+  ui.on_set_location({
+    let front = front.clone();
+    move |kind, path| {
+      let path = path.trim().to_owned();
+      if let (Some(kind), false) = (LocationKind::parse(&kind), path.is_empty()) {
+        front.send(Request::SetLocation {
+          kind,
+          path: Some(PathBuf::from(path)),
+        });
+      }
+    }
+  });
+  ui.on_reset_location({
+    let front = front.clone();
+    move |kind| {
+      if let Some(kind) = LocationKind::parse(&kind) {
+        front.send(Request::SetLocation { kind, path: None });
+      }
+    }
+  });
+  ui.on_save_formats({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      let Some(ui) = weak.upgrade() else { return };
+      let formats: BTreeSet<Format> = [
+        (Format::Clap, ui.get_pref_clap()),
+        (Format::Vst3, ui.get_pref_vst3()),
+        (Format::Lv2, ui.get_pref_lv2()),
+      ]
+      .into_iter()
+      .filter(|(_, on)| *on)
+      .map(|(format, _)| format)
+      .collect();
+      if formats.is_empty() {
+        set_status(
+          &ui,
+          &front,
+          "Tick at least one format, or choose every format",
+        );
+      } else {
+        front.send(Request::SetFormats {
+          formats: Some(formats),
+        });
+      }
+    }
+  });
+  ui.on_reset_formats({
+    let front = front.clone();
+    move || front.send(Request::SetFormats { formats: None })
+  });
+  ui.on_dialog_accepted({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      let Some(ui) = weak.upgrade() else { return };
+      ui.set_dialog_open(false);
+      let Some(pending) = front.pending.lock().ok().and_then(|mut p| p.take()) else {
+        return;
+      };
+      ui.set_job_running(true);
+      ui.set_job_progress(-1.0);
+      ui.set_job_label(
+        match pending.action {
+          Action::Install => format!("Installing {}…", pending.name),
+          Action::Remove => format!("Removing {}…", pending.name),
+          Action::Upgrade => format!("Upgrading {}…", pending.name),
+          Action::Autoremove => "Removing what nothing needs…".to_owned(),
+        }
+        .into(),
+      );
+      front.send(Request::Run {
+        action: pending.action,
+        id: pending.id,
+        formats: pending.formats,
+      });
+    }
+  });
+  ui.on_dialog_dismissed({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        ui.set_dialog_open(false);
+      }
+      if let Ok(mut pending) = front.pending.lock() {
+        *pending = None;
+      }
+    }
+  });
+  ui.on_refresh({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      if let Some(ui) = weak.upgrade() {
+        ui.set_busy(true);
+      }
+      front.send(Request::Refresh);
+    }
+  });
+  ui.on_quit(|| {
+    let _ = slint::quit_event_loop();
+  });
+
+  ui.set_busy(true);
+  set_status(&ui, &front, "Checking the package lists…");
+  front.send(Request::Startup);
+  request_page(&ui, &front);
+
+  ui.run()
+}
+
+/// The plugin formats ticked for `selected`, of those it offers.
+fn ticked(ui: &AppWindow, selected: &Selected) -> BTreeSet<Format> {
+  [
+    (Format::Clap, ui.get_tick_clap()),
+    (Format::Vst3, ui.get_tick_vst3()),
+    (Format::Lv2, ui.get_tick_lv2()),
+  ]
+  .into_iter()
+  .filter(|(format, ticked)| *ticked && selected.offered.contains(format))
+  .map(|(format, _)| format)
+  .collect()
+}
+
+/// Install, or with the package installed apply the formats ticked. What
+/// the ticks ask for is core's to say (`formats::from_ticks`); this asks
+/// for the plan.
+fn request_install(ui: &AppWindow, front: &Front) {
+  let selected = front.selected();
+  if selected.id.is_empty() {
+    return;
+  }
+  let ticks = ticked(ui, &selected);
+  match luthier_core::formats::from_ticks(
+    &selected.offered,
+    &selected.installed,
+    &selected.shown,
+    &ticks,
+  ) {
+    Ticked::Nothing => set_status(ui, front, "Tick at least one format"),
+    Ticked::Remove(taking) => ask_plan(ui, front, Action::Remove, &selected, Some(taking)),
+    Ticked::Install(formats) => ask_plan(ui, front, Action::Install, &selected, formats),
+  }
+}
+
+fn ask_plan(
+  ui: &AppWindow,
+  front: &Front,
+  action: Action,
+  selected: &Selected,
+  formats: Option<BTreeSet<Format>>,
+) {
+  // Upgrading everything and autoremove name no package; the rest need one.
+  let names_none = matches!(action, Action::Upgrade | Action::Autoremove);
+  if (selected.id.is_empty() && !names_none) || ui.get_job_running() {
+    return;
+  }
+  if let Ok(mut pending) = front.pending.lock() {
+    *pending = Some(Pending {
+      action,
+      id: selected.id.clone(),
+      name: selected.name.clone(),
+      formats: formats.clone(),
+    });
+  }
+  set_status(ui, front, "Working out what that does…");
+  front.send(Request::Plan {
+    generation: Generations::next(&front.generations.plan),
+    action,
+    id: selected.id.clone(),
+    formats,
+  });
+}
+
+/// What the filter bar keeps.
+fn filter(ui: &AppWindow) -> SearchFilter {
+  let formats = [
+    (Format::Clap, ui.get_filter_clap()),
+    (Format::Vst3, ui.get_filter_vst3()),
+    (Format::Lv2, ui.get_filter_lv2()),
+    (Format::Library, ui.get_filter_library()),
+  ]
+  .into_iter()
+  .filter(|(_, on)| *on)
+  .map(|(format, _)| format)
+  .collect();
+  let chosen = |index: i32, labels: ModelRc<SharedString>| {
+    usize::try_from(index)
+      .ok()
+      .filter(|i| *i > 0)
+      .and_then(|i| labels.row_data(i))
+  };
+  SearchFilter {
+    formats,
+    categories: chosen(ui.get_category_index(), ui.get_categories())
+      .and_then(|label| label.parse().ok())
+      .into_iter()
+      .collect(),
+    kinds: chosen(ui.get_kind_index(), ui.get_kinds())
+      .and_then(|label| label.parse().ok())
+      .into_iter()
+      .collect(),
+    installed: match ui.get_installed_index() {
+      1 => Some(true),
+      2 => Some(false),
+      _ => None,
+    },
+  }
+}
+
+fn set_status(ui: &AppWindow, front: &Front, status: &str) {
+  let shown = if front.location.is_empty() {
+    status.to_owned()
+  } else {
+    format!("{status}   ·   {}", front.location)
+  };
+  ui.set_status(shown.into());
+}
+
+/// Asks for what the current page lists. An empty search lists every
+/// package, so the lists can be browsed without knowing a name.
+fn request_page(ui: &AppWindow, front: &Front) {
+  let generation = Generations::next(&front.generations.list);
+  match ui.get_page() {
+    Page::Search => front.send(Request::Search {
+      generation,
+      query: ui.get_query().trim().to_owned(),
+      filter: filter(ui),
+    }),
+    Page::Installed => front.send(Request::Installed { generation }),
+    Page::Updates => front.send(Request::Outdated { generation }),
+    Page::Settings => front.send(Request::Settings),
+  }
+}
+
+/// Asks again for the details of the selected row, after it changed.
+fn request_detail(ui: &AppWindow, front: &Front) {
+  let row = usize::try_from(ui.get_current())
+    .ok()
+    .and_then(|i| ui.get_rows().row_data(i));
+  if let Some(row) = row {
+    front.send(Request::Info {
+      generation: Generations::next(&front.generations.info),
+      id: row.id.to_string(),
+    });
+  }
+}
+
+fn plugin_formats(names: &[String]) -> BTreeSet<Format> {
+  names
+    .iter()
+    .filter_map(|name| name.parse::<Format>().ok())
+    .filter(luthier_core::formats::is_choosable)
+    .collect()
+}
+
+fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo) {
+  let selected = Selected {
+    id: info.id.clone(),
+    name: info.name.clone(),
+    offered: plugin_formats(&info.formats),
+    installed: plugin_formats(&info.installed_formats),
+    shown: plugin_formats(&info.shown_formats),
+    is_installed: info.installed_version.is_some(),
+  };
+  ui.set_offers_clap(selected.offered.contains(&Format::Clap));
+  ui.set_offers_vst3(selected.offered.contains(&Format::Vst3));
+  ui.set_offers_lv2(selected.offered.contains(&Format::Lv2));
+  // Ticked: what installing it with nothing chosen would do.
+  let ticks = &selected.shown;
+  ui.set_tick_clap(ticks.contains(&Format::Clap));
+  ui.set_tick_vst3(ticks.contains(&Format::Vst3));
+  ui.set_tick_lv2(ticks.contains(&Format::Lv2));
+  ui.set_ticks_differ(false);
+  ui.set_detail_installed(selected.is_installed);
+  ui.set_detail(detail(info));
+  ui.set_has_detail(true);
+  // The picture comes after the details, and belongs to them: an answer
+  // for a package the user has moved past is dropped with them.
+  ui.set_has_picture(false);
+  if info.image.is_some() {
+    front.send(Request::Image {
+      generation: front.generations.info.load(Ordering::SeqCst),
+      id: info.id.clone(),
+    });
+  }
+  if let Ok(mut current) = front.selected.lock() {
+    *current = selected;
+  }
+}
+
+fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
+  match answer {
+    Answer::Status(status) => {
+      ui.set_busy(false);
+      set_status(ui, front, &status);
+    }
+    Answer::Refreshed(status) => {
+      ui.set_busy(false);
+      set_status(ui, front, &status);
+      request_page(ui, front);
+    }
+    Answer::Search {
+      generation,
+      results,
+    } => {
+      if !Generations::is_current(&front.generations.list, generation) {
+        return;
+      }
+      match results {
+        Ok(results) => {
+          let empty = format!("Nothing matches “{}”.", ui.get_query());
+          set_rows(ui, front, results.iter().map(search_row).collect(), &empty);
+        }
+        Err(e) => {
+          set_rows(ui, front, Vec::new(), "");
+          set_status(ui, front, &format!("Search failed: {e}"));
+        }
+      }
+    }
+    Answer::Installed {
+      generation,
+      results,
+    } => {
+      if !Generations::is_current(&front.generations.list, generation) {
+        return;
+      }
+      match results {
+        Ok(results) => set_rows(
+          ui,
+          front,
+          results.iter().map(installed_row).collect(),
+          "Nothing is installed yet.",
+        ),
+        Err(e) => {
+          set_rows(ui, front, Vec::new(), "");
+          set_status(ui, front, &format!("Cannot read what is installed: {e}"));
+        }
+      }
+    }
+    Answer::Outdated {
+      generation,
+      results,
+    } => {
+      if !Generations::is_current(&front.generations.list, generation) {
+        return;
+      }
+      match results {
+        Ok(outdated) => {
+          if !outdated.unavailable.is_empty() {
+            set_status(
+              ui,
+              front,
+              &format!(
+                "{} installed packages stay where they are (`luthier outdated` says why)",
+                outdated.unavailable.len()
+              ),
+            );
+          }
+          set_rows(
+            ui,
+            front,
+            outdated.updates.iter().map(update_row).collect(),
+            "Everything is up to date.",
+          );
+        }
+        Err(e) => {
+          set_rows(ui, front, Vec::new(), "");
+          set_status(ui, front, &format!("Cannot tell what is outdated: {e}"));
+        }
+      }
+    }
+    Answer::Settings {
+      locations,
+      formats,
+      refused,
+    } => {
+      match locations {
+        Ok(locations) => {
+          let rows: Vec<LocationRow> = locations
+            .iter()
+            .map(|location| LocationRow {
+              kind: location.kind.label().into(),
+              current: location
+                .paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into(),
+              configured: location.configured.is_some(),
+              available: location.available,
+            })
+            .collect();
+          ui.set_locations(ModelRc::from(Rc::new(VecModel::from(rows))));
+        }
+        Err(e) => set_status(ui, front, &format!("Cannot read the locations: {e}")),
+      }
+      if let Ok(formats) = formats {
+        let has = |format: Format| formats.as_ref().is_none_or(|f| f.contains(&format));
+        ui.set_pref_clap(has(Format::Clap));
+        ui.set_pref_vst3(has(Format::Vst3));
+        ui.set_pref_lv2(has(Format::Lv2));
+        ui.set_pref_text(
+          match &formats {
+            None => "Now: every format a package offers.".to_owned(),
+            Some(formats) => format!(
+              "Now: {}. A package offering none of them installs what it offers.",
+              formats
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+            ),
+          }
+          .into(),
+        );
+      }
+      match refused {
+        Some(reason) => set_status(ui, front, &reason),
+        None => set_status(ui, front, "Settings saved"),
+      }
+    }
+    Answer::Info {
+      generation,
+      info,
+      warnings,
+    } => {
+      if !Generations::is_current(&front.generations.info, generation) {
+        return;
+      }
+      if !warnings.is_empty() {
+        set_status(ui, front, &warnings.join("; "));
+      }
+      match info {
+        Ok(info) => show_detail(ui, front, &info),
+        Err(e) => {
+          ui.set_has_detail(false);
+          set_status(ui, front, &format!("No details: {e}"));
+        }
+      }
+    }
+    Answer::Plan {
+      generation,
+      action,
+      plan,
+    } => {
+      if !Generations::is_current(&front.generations.plan, generation) {
+        return;
+      }
+      let name = front
+        .pending
+        .lock()
+        .ok()
+        .and_then(|p| p.as_ref().map(|p| p.name.clone()))
+        .unwrap_or_default();
+      match plan {
+        Ok(plan) => {
+          set_status(ui, front, "");
+          let mut lines = plan.lines;
+          if plan.nothing_to_do {
+            lines.push("Nothing to do: it is already installed like this.".into());
+          }
+          ui.set_dialog_title(
+            match action {
+              Action::Install => format!("Install {name}?"),
+              Action::Remove => format!("Remove {name}?"),
+              Action::Upgrade => format!("Upgrade {name}?"),
+              Action::Autoremove => "Remove what nothing needs?".to_owned(),
+            }
+            .into(),
+          );
+          ui.set_dialog_lines(ModelRc::from(Rc::new(VecModel::from(
+            lines
+              .into_iter()
+              .map(SharedString::from)
+              .collect::<Vec<_>>(),
+          ))));
+          ui.set_dialog_refusal(plan.refusal.clone().unwrap_or_default().into());
+          ui.set_dialog_confirm(
+            if plan.refusal.is_some() || plan.nothing_to_do {
+              ""
+            } else {
+              match action {
+                Action::Install => "Install",
+                Action::Remove | Action::Autoremove => "Remove",
+                Action::Upgrade => "Upgrade",
+              }
+            }
+            .into(),
+          );
+          ui.set_dialog_open(true);
+        }
+        Err(e) => {
+          if let Ok(mut pending) = front.pending.lock() {
+            *pending = None;
+          }
+          set_status(ui, front, &e.to_string());
+        }
+      }
+    }
+    Answer::Image { generation, path } => {
+      if !Generations::is_current(&front.generations.info, generation) {
+        return;
+      }
+      if let Some(picture) = path.and_then(|path| slint::Image::load_from_path(&path).ok()) {
+        ui.set_picture(picture);
+        ui.set_has_picture(true);
+      }
+    }
+    Answer::Progress { label, done, total } => match total {
+      Some(total) if total > 0 => {
+        ui.set_job_progress(done as f32 / total as f32);
+        ui.set_job_label(format!("{label}: {} of {}", mib(done), mib(total)).into());
+      }
+      _ => {
+        ui.set_job_progress(-1.0);
+        ui.set_job_label(format!("{label}: {}", mib(done)).into());
+      }
+    },
+    Answer::Done { result } => {
+      ui.set_job_running(false);
+      match result {
+        Ok(said) => set_status(ui, front, &said),
+        Err(e) => set_status(ui, front, &format!("Failed: {e}")),
+      }
+      request_page(ui, front);
+      request_detail(ui, front);
+    }
+  }
+}
+
+fn mib(bytes: u64) -> String {
+  format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn set_rows(ui: &AppWindow, front: &Front, rows: Vec<PackageRow>, empty: &str) {
+  // Whatever detail was on its way belongs to a row that is gone; the new
+  // first row asks for its own.
+  Generations::next(&front.generations.info);
+  if rows.is_empty() {
+    ui.set_has_detail(false);
+  }
+  ui.set_empty_text(empty.into());
+  ui.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+  ui.invoke_rows_replaced();
+}
+
+fn search_row(result: &SearchResult) -> PackageRow {
+  let badge = match (&result.installed, &result.version) {
+    (Some(installed), Some(latest)) if installed == latest => "installed".to_owned(),
+    (Some(installed), _) => format!("installed {installed}"),
+    (None, _) => result.formats.join(" · "),
+  };
+  PackageRow {
+    id: result.id.as_str().into(),
+    name: result.name.as_str().into(),
+    summary: first_line(result.description.as_deref().unwrap_or("")).into(),
+    version: result.version.as_deref().unwrap_or("").into(),
+    badge: badge.into(),
+  }
+}
+
+fn update_row(update: &AvailableUpdate) -> PackageRow {
+  PackageRow {
+    id: update.id.as_str().into(),
+    name: update.name.as_str().into(),
+    summary: format!("{} → {}", update.installed, update.available).into(),
+    version: update.available.as_str().into(),
+    badge: match &update.pinned {
+      Some(pin) => format!("pinned at {pin}"),
+      None => "update".to_owned(),
+    }
+    .into(),
+  }
+}
+
+fn installed_row(package: &InstalledSummary) -> PackageRow {
+  let badge = match &package.pinned {
+    Some(pin) => format!("pinned {pin}"),
+    None => package.reason.clone(),
+  };
+  PackageRow {
+    id: package.id.as_str().into(),
+    name: package.name.as_str().into(),
+    summary: package.formats.join(" · ").into(),
+    version: package.version.as_str().into(),
+    badge: badge.into(),
+  }
+}
+
+fn first_line(text: &str) -> &str {
+  text.lines().next().unwrap_or("").trim()
+}
+
+fn detail(info: &PackageInfo) -> Detail {
+  let mut fields: Vec<Field> = Vec::new();
+  let mut add = |label: &str, value: String| {
+    if !value.is_empty() {
+      fields.push(Field {
+        label: label.into(),
+        value: value.into(),
+      });
+    }
+  };
+  let optional = |value: &Option<String>| value.clone().unwrap_or_default();
+
+  add("Latest", optional(&info.latest_version));
+  add(
+    "Installed",
+    match (&info.installed_version, &info.pinned) {
+      (Some(version), Some(pin)) => format!("{version} (pinned to {pin})"),
+      (Some(version), None) => version.clone(),
+      (None, _) => String::new(),
+    },
+  );
+  add("Formats", info.formats.join(", "));
+  add("Category", info.category.clone());
+  add("Kind", info.kind.clone());
+  add(
+    "Licence",
+    format!("{} ({})", info.license, info.license_kind),
+  );
+  add("Authors", info.authors.join(", "));
+  add("Homepage", optional(&info.homepage));
+  add("Repository", optional(&info.repository));
+  add("Documentation", optional(&info.documentation));
+  add("Source", info.registry.clone());
+  add(
+    "Install rules",
+    match info.rules_reviewed {
+      Some(true) => "written and reviewed".into(),
+      Some(false) => "read from the archive at install time".into(),
+      None => String::new(),
+    },
+  );
+  add("Depends on", info.dependencies.join(", "));
+  add("Content", info.content.join(", "));
+  add("Played by", info.played_by.join(", "));
+  add("Found at", optional(&info.detected_at));
+  add("Versions", info.available_versions.join(", "));
+  add("Files", info.files.join("\n"));
+  add("Note", optional(&info.provisioning_hint));
+
+  Detail {
+    id: info.id.as_str().into(),
+    name: info.name.as_str().into(),
+    description: info.description.clone().unwrap_or_default().into(),
+    fields: ModelRc::from(Rc::new(VecModel::from(fields))),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  //! The keyboard map, driven headless. Each test presses keys the way a
+  //! user would and checks where the keyboard ended up; nothing here needs a
+  //! display, the worker or luthier-core.
+
+  use super::*;
+  use slint::platform::{Key, WindowEvent};
+  use slint::{PhysicalSize, SharedString};
+  use std::cell::Cell;
+
+  fn window(width: u32) -> AppWindow {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(PhysicalSize::new(width, 640));
+    ui.show().unwrap();
+    ui
+  }
+
+  fn rows(ui: &AppWindow, count: usize) {
+    let rows: Vec<PackageRow> = (0..count)
+      .map(|i| PackageRow {
+        id: format!("package-{i}").into(),
+        name: format!("Package {i}").into(),
+        ..Default::default()
+      })
+      .collect();
+    ui.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+    ui.invoke_rows_replaced();
+    ui.set_has_detail(true);
+  }
+
+  fn send(ui: &AppWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    ui.window()
+      .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+      .dispatch_event(WindowEvent::KeyReleased { text });
+  }
+
+  fn ctrl(ui: &AppWindow, text: &str) {
+    let control: SharedString = Key::Control.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+      text: control.clone(),
+    });
+    send(ui, text);
+    ui.window()
+      .dispatch_event(WindowEvent::KeyReleased { text: control });
+  }
+
+  #[test]
+  fn the_window_opens_with_the_keyboard_in_the_search_field() {
+    let ui = window(960);
+    assert_eq!(ui.get_area(), Area::Search);
+  }
+
+  #[test]
+  fn letters_typed_in_the_search_field_are_text_not_commands() {
+    let ui = window(960);
+    rows(&ui, 5);
+    ui.invoke_focus_search();
+    for key in ["j", "k", "g", "q", "/"] {
+      send(&ui, key);
+    }
+    assert_eq!(ui.get_query(), "jkgq/");
+    assert_eq!(ui.get_area(), Area::Search);
+  }
+
+  #[test]
+  fn down_leaves_the_search_field_and_up_from_the_top_returns_to_it() {
+    let ui = window(960);
+    rows(&ui, 5);
+    send(&ui, Key::DownArrow);
+    assert_eq!(ui.get_area(), Area::List);
+    assert_eq!(ui.get_current(), 0);
+
+    send(&ui, "j");
+    send(&ui, Key::DownArrow);
+    assert_eq!(ui.get_current(), 2);
+    send(&ui, "k");
+    send(&ui, Key::UpArrow);
+    assert_eq!(ui.get_current(), 0);
+    send(&ui, "k");
+    assert_eq!(ui.get_area(), Area::Search);
+  }
+
+  #[test]
+  fn the_list_jumps_to_either_end_and_stops_there() {
+    let ui = window(960);
+    rows(&ui, 5);
+    send(&ui, Key::Return);
+    send(&ui, "G");
+    assert_eq!(ui.get_current(), 4);
+    send(&ui, "j");
+    assert_eq!(ui.get_current(), 4);
+    send(&ui, Key::Home);
+    assert_eq!(ui.get_current(), 0);
+    send(&ui, Key::End);
+    assert_eq!(ui.get_current(), 4);
+    send(&ui, "g");
+    assert_eq!(ui.get_current(), 0);
+    send(&ui, Key::PageDown);
+    assert_eq!(ui.get_current(), 4, "a page is more than five rows here");
+  }
+
+  #[test]
+  fn enter_opens_the_details_and_escape_goes_back() {
+    let ui = window(960);
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+    send(&ui, Key::Escape);
+    assert_eq!(ui.get_area(), Area::List);
+    send(&ui, "l");
+    assert_eq!(ui.get_area(), Area::Detail);
+    send(&ui, "h");
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn there_is_no_detail_to_open_before_one_arrives() {
+    let ui = window(960);
+    rows(&ui, 3);
+    ui.set_has_detail(false);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn slash_and_escape_from_the_list_return_to_the_search() {
+    let ui = window(960);
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    send(&ui, "/");
+    assert_eq!(ui.get_area(), Area::Search);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Escape);
+    assert_eq!(ui.get_area(), Area::Search);
+  }
+
+  #[test]
+  fn escape_in_the_search_field_clears_it_first() {
+    let ui = window(960);
+    let edits = Rc::new(Cell::new(0));
+    ui.on_query_edited({
+      let edits = edits.clone();
+      move |_| edits.set(edits.get() + 1)
+    });
+    send(&ui, "s");
+    send(&ui, Key::Escape);
+    assert_eq!(ui.get_query(), "");
+    assert_eq!(edits.get(), 2, "typing and clearing are both edits");
+    assert_eq!(ui.get_area(), Area::Search);
+  }
+
+  #[test]
+  fn control_shortcuts_reach_their_callbacks_from_anywhere() {
+    let ui = window(960);
+    rows(&ui, 3);
+    let pages = Rc::new(Cell::new(0));
+    let refreshes = Rc::new(Cell::new(0));
+    let quits = Rc::new(Cell::new(0));
+    ui.on_page_changed({
+      let pages = pages.clone();
+      move |_| pages.set(pages.get() + 1)
+    });
+    ui.on_refresh({
+      let refreshes = refreshes.clone();
+      move || refreshes.set(refreshes.get() + 1)
+    });
+    ui.on_quit({
+      let quits = quits.clone();
+      move || quits.set(quits.get() + 1)
+    });
+
+    ctrl(&ui, "2");
+    assert_eq!(ui.get_page(), Page::Installed);
+    assert_eq!(ui.get_area(), Area::List);
+    ctrl(&ui, "1");
+    assert_eq!(ui.get_page(), Page::Search);
+    assert_eq!(ui.get_area(), Area::Search);
+    // Typed in the search field, a shortcut is still a shortcut.
+    ctrl(&ui, "r");
+    send(&ui, Key::F5);
+    ctrl(&ui, "q");
+    assert_eq!(pages.get(), 2);
+    assert_eq!(refreshes.get(), 2);
+    assert_eq!(quits.get(), 1);
+    assert_eq!(ui.get_query(), "", "no shortcut leaked into the field");
+  }
+
+  #[test]
+  fn the_help_takes_every_key_until_it_is_closed() {
+    let ui = window(960);
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+    send(&ui, "j");
+    assert_eq!(ui.get_current(), 0);
+    send(&ui, Key::Escape);
+    assert!(!ui.get_help_open());
+    assert_eq!(ui.get_area(), Area::List);
+    send(&ui, "?");
+    assert!(ui.get_help_open());
+    send(&ui, "?");
+    assert!(!ui.get_help_open());
+  }
+
+  #[test]
+  fn a_narrow_window_stacks_the_panes_and_keeps_the_same_keys() {
+    let ui = window(400);
+    assert!(ui.get_narrow());
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+    send(&ui, Key::Escape);
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn a_wide_window_shows_both_panes() {
+    assert!(!window(960).get_narrow());
+  }
+
+  fn alt(ui: &AppWindow, text: &str) {
+    let alt: SharedString = Key::Alt.into();
+    ui.window()
+      .dispatch_event(WindowEvent::KeyPressed { text: alt.clone() });
+    send(ui, text);
+    ui.window()
+      .dispatch_event(WindowEvent::KeyReleased { text: alt });
+  }
+
+  fn counter() -> Rc<Cell<u32>> {
+    Rc::new(Cell::new(0))
+  }
+
+  #[test]
+  fn alt_keys_toggle_filters_and_alt_zero_clears_them() {
+    let ui = window(960);
+    let changes = counter();
+    ui.on_filters_changed({
+      let changes = changes.clone();
+      move || changes.set(changes.get() + 1)
+    });
+    ui.set_categories(ModelRc::from(Rc::new(VecModel::from(vec![
+      SharedString::from("All categories"),
+      SharedString::from("instrument"),
+    ]))));
+    alt(&ui, "c");
+    alt(&ui, "l");
+    alt(&ui, "g");
+    alt(&ui, "i");
+    assert!(ui.get_filter_clap() && ui.get_filter_lv2() && !ui.get_filter_vst3());
+    assert_eq!(ui.get_category_index(), 1);
+    assert_eq!(ui.get_installed_index(), 1);
+    alt(&ui, "g");
+    assert_eq!(ui.get_category_index(), 0, "cycling wraps to all");
+    alt(&ui, "0");
+    assert!(!ui.get_filter_clap() && !ui.get_filter_lv2());
+    assert_eq!(ui.get_installed_index(), 0);
+    assert_eq!(changes.get(), 6);
+    assert_eq!(
+      ui.get_query(),
+      "",
+      "Alt keys never type into the search field"
+    );
+  }
+
+  #[test]
+  fn i_and_x_act_on_the_selected_package_but_not_from_the_search_field() {
+    let ui = window(960);
+    rows(&ui, 2);
+    let installs = counter();
+    let removals = counter();
+    ui.on_install_requested({
+      let installs = installs.clone();
+      move || installs.set(installs.get() + 1)
+    });
+    ui.on_remove_requested({
+      let removals = removals.clone();
+      move || removals.set(removals.get() + 1)
+    });
+
+    send(&ui, "i");
+    assert_eq!(installs.get(), 0, "in the search field it is a letter");
+    assert_eq!(ui.get_query(), "i");
+
+    send(&ui, Key::DownArrow);
+    send(&ui, "i");
+    assert_eq!(installs.get(), 1);
+    send(&ui, "x");
+    assert_eq!(
+      removals.get(),
+      0,
+      "nothing to remove when it is not installed"
+    );
+    ui.set_detail_installed(true);
+    send(&ui, Key::Delete);
+    assert_eq!(removals.get(), 1);
+
+    ui.set_job_running(true);
+    send(&ui, "i");
+    assert_eq!(installs.get(), 1, "not while another job runs");
+  }
+
+  #[test]
+  fn number_keys_tick_only_the_formats_offered() {
+    let ui = window(960);
+    rows(&ui, 1);
+    ui.set_offers_clap(true);
+    ui.set_offers_vst3(true);
+    ui.set_tick_clap(true);
+    ui.set_tick_vst3(true);
+    let ticks = counter();
+    ui.on_ticks_changed({
+      let ticks = ticks.clone();
+      move || ticks.set(ticks.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+    send(&ui, "1");
+    assert!(!ui.get_tick_clap());
+    send(&ui, "3");
+    assert!(!ui.get_tick_lv2(), "LV2 is not offered");
+    assert_eq!(ticks.get(), 2);
+  }
+
+  #[test]
+  fn ctrl_3_and_4_open_updates_and_settings_where_keys_are_left_to_the_form() {
+    let ui = window(960);
+    rows(&ui, 2);
+    ctrl(&ui, "3");
+    assert_eq!(ui.get_page(), Page::Updates);
+    assert_eq!(ui.get_area(), Area::List);
+    ctrl(&ui, "4");
+    assert_eq!(ui.get_page(), Page::Settings);
+    assert_eq!(ui.get_area(), Area::Settings);
+    let upgrades = counter();
+    ui.on_upgrade_requested({
+      let upgrades = upgrades.clone();
+      move |_| upgrades.set(upgrades.get() + 1)
+    });
+    send(&ui, "U");
+    send(&ui, "j");
+    assert_eq!(upgrades.get(), 0, "letters belong to the form here");
+    ctrl(&ui, "1");
+    assert_eq!(ui.get_page(), Page::Search);
+  }
+
+  #[test]
+  fn ctrl_h_and_ctrl_l_step_through_the_pages_and_wrap() {
+    let ui = window(960);
+    rows(&ui, 2);
+    ctrl(&ui, "l");
+    assert_eq!(ui.get_page(), Page::Installed);
+    ctrl(&ui, "l");
+    ctrl(&ui, "l");
+    assert_eq!(ui.get_page(), Page::Settings);
+    ctrl(&ui, "l");
+    assert_eq!(ui.get_page(), Page::Search, "wraps to the first");
+    ctrl(&ui, "h");
+    assert_eq!(ui.get_page(), Page::Settings, "wraps to the last");
+    ctrl(&ui, "h");
+    assert_eq!(ui.get_page(), Page::Updates);
+    assert_eq!(ui.get_query(), "", "nothing leaked into the search field");
+  }
+
+  #[test]
+  fn shift_u_upgrades_all_and_u_the_selected_update_and_shift_a_tidies() {
+    let ui = window(960);
+    rows(&ui, 2);
+    let all = counter();
+    let one = counter();
+    let tidy = counter();
+    ui.on_upgrade_requested({
+      let (all, one) = (all.clone(), one.clone());
+      move |everything| {
+        if everything {
+          all.set(all.get() + 1)
+        } else {
+          one.set(one.get() + 1)
+        }
+      }
+    });
+    ui.on_autoremove_requested({
+      let tidy = tidy.clone();
+      move || tidy.set(tidy.get() + 1)
+    });
+    ctrl(&ui, "3");
+    send(&ui, "u");
+    send(&ui, "U");
+    send(&ui, "A");
+    assert_eq!((one.get(), all.get(), tidy.get()), (1, 1, 0));
+    ctrl(&ui, "2");
+    send(&ui, "u");
+    send(&ui, "A");
+    assert_eq!(
+      (one.get(), tidy.get()),
+      (1, 1),
+      "u only on Updates, A only on Installed"
+    );
+  }
+  #[test]
+  fn the_confirmation_takes_every_key_until_answered() {
+    let ui = window(960);
+    rows(&ui, 2);
+    let accepted = counter();
+    let dismissed = counter();
+    ui.on_dialog_accepted({
+      let accepted = accepted.clone();
+      move || accepted.set(accepted.get() + 1)
+    });
+    ui.on_dialog_dismissed({
+      let dismissed = dismissed.clone();
+      move || dismissed.set(dismissed.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    ui.set_dialog_open(true);
+    ui.set_dialog_confirm("Install".into());
+    send(&ui, "j");
+    assert_eq!(ui.get_current(), 0, "the list does not move under it");
+    send(&ui, Key::Return);
+    assert_eq!(accepted.get(), 1);
+
+    // A refusal can only be closed.
+    ui.set_dialog_confirm("".into());
+    send(&ui, Key::Return);
+    assert_eq!(accepted.get(), 1);
+    send(&ui, Key::Escape);
+    assert_eq!(dismissed.get(), 1);
+  }
+}
