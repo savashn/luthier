@@ -697,7 +697,8 @@ fn check_runs(binary: &Path, expected: &Version, timeout: Duration) -> Result<()
 /// of it, so packages that depend on each other's version move together. The
 /// directory is readable by all so apt's unprivileged `_apt` user can read
 /// the package, as it prefers to. A copy that fails the check exits with
-/// [`CHANGED_BEFORE_INSTALL`]; the signal traps make an interrupted run
+/// [`CHANGED_BEFORE_INSTALL`] plus its position, so the error names the
+/// file that changed; the signal traps make an interrupted run
 /// still remove the directory, which dash's EXIT trap alone would not.
 const INSTALL_AS_ROOT: &str = r#"set -eu
 count=$1
@@ -715,7 +716,7 @@ while [ "$i" -lt "$count" ]; do
   shift 3
   case "$name" in */* | "" | .*) exit 2 ;; esac
   cp -- "$download" "$dir/$name"
-  printf '%s  %s\n' "$sha256" "$dir/$name" | sha256sum --check --quiet --strict - || exit 87
+  printf '%s  %s\n' "$sha256" "$dir/$name" | sha256sum --check --quiet --strict - || exit $((87 + i))
   names="$names $name"
   i=$((i + 1))
 done
@@ -725,14 +726,25 @@ done
 "$@"
 "#;
 
-/// The status [`INSTALL_AS_ROOT`] exits with when the copy root made is not
-/// what was verified. None of sudo, apt-get, dnf or zypper uses it.
+/// The status [`INSTALL_AS_ROOT`] exits with when the copy root made of the
+/// first file is not what was verified; the second exits with one more,
+/// and so on up to [`MAX_FILES`]. None of sudo, apt-get, dnf or zypper uses
+/// any of them.
 const CHANGED_BEFORE_INSTALL: i32 = 87;
+
+/// The most files one run installs, which keeps every status
+/// [`INSTALL_AS_ROOT`] may exit with below 96. An update installs one, or
+/// two with the desktop app.
+const MAX_FILES: usize = 8;
 
 /// Each file: where it was downloaded, its SHA-256, and its published name.
 type PackageFile = (PathBuf, Sha256Hash, String);
 
 fn install_package(package: &PackageInstall, files: &[PackageFile]) -> Result<()> {
+  assert!(
+    files.len() <= MAX_FILES,
+    "an update installs at most {MAX_FILES} files"
+  );
   let program = if package.sudo { "sudo" } else { "/bin/sh" };
   let mut command = std::process::Command::new(program);
   if package.sudo {
@@ -760,12 +772,12 @@ fn install_package(package: &PackageInstall, files: &[PackageFile]) -> Result<()
   })?;
   match status.code() {
     _ if status.success() => Ok(()),
-    Some(CHANGED_BEFORE_INSTALL) => Err(Error::SelfUpdate(SelfUpdateError::ChangedBeforeInstall {
-      path: files
-        .first()
-        .map(|(path, _, _)| path.clone())
-        .unwrap_or_default(),
-    })),
+    Some(code) if changed_file(code, files.len()).is_some() => {
+      let index = changed_file(code, files.len()).expect("just checked");
+      Err(Error::SelfUpdate(SelfUpdateError::ChangedBeforeInstall {
+        path: files[index].0.clone(),
+      }))
+    }
     code => Err(Error::SelfUpdate(SelfUpdateError::CommandFailed {
       command: package.command_line(
         &files
@@ -779,9 +791,30 @@ fn install_package(package: &PackageInstall, files: &[PackageFile]) -> Result<()
   }
 }
 
+/// Which of `count` files the status [`INSTALL_AS_ROOT`] exited with says
+/// changed before root installed it, if it says that.
+fn changed_file(code: i32, count: usize) -> Option<usize> {
+  let index = usize::try_from(code.checked_sub(CHANGED_BEFORE_INSTALL)?).ok()?;
+  (index < count).then_some(index)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_status_for_a_changed_copy_names_which_file() {
+    assert_eq!(changed_file(CHANGED_BEFORE_INSTALL, 2), Some(0));
+    assert_eq!(changed_file(CHANGED_BEFORE_INSTALL + 1, 2), Some(1));
+  }
+
+  #[test]
+  fn a_status_past_the_files_or_below_the_first_names_none() {
+    assert_eq!(changed_file(CHANGED_BEFORE_INSTALL + 2, 2), None);
+    assert_eq!(changed_file(CHANGED_BEFORE_INSTALL - 1, 2), None);
+    assert_eq!(changed_file(1, 1), None);
+    assert_eq!(changed_file(CHANGED_BEFORE_INSTALL, 0), None);
+  }
 
   const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -1240,6 +1273,33 @@ mod tests {
       "{err}"
     );
     assert_eq!(err.exit_code(), crate::error::ExitCode::VerificationFailed);
+    assert!(!out.exists());
+  }
+
+  #[test]
+  fn the_file_that_changed_is_the_one_named_when_installing_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("cli");
+    let app = dir.path().join("app");
+    std::fs::write(&cli, b"command line").unwrap();
+    std::fs::write(&app, b"desktop app").unwrap();
+    let cli_sha = fsutil::hash_file(&cli).unwrap();
+    let app_sha = fsutil::hash_file(&app).unwrap();
+    std::fs::write(&app, b"something else").unwrap();
+    let out = dir.path().join("installed.deb");
+
+    let err = install_package(
+      &copying_manager(&out),
+      &[
+        (cli, cli_sha, "luthier-cli-x86_64-linux.deb".into()),
+        (app.clone(), app_sha, "luthier-x86_64-linux.deb".into()),
+      ],
+    )
+    .unwrap_err();
+    match err {
+      Error::SelfUpdate(SelfUpdateError::ChangedBeforeInstall { path }) => assert_eq!(path, app),
+      other => panic!("{other}"),
+    }
     assert!(!out.exists());
   }
 
