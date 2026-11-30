@@ -45,6 +45,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | Keys | Does |
 |---|---|
 | `/`, `Ctrl+F` | Search |
+| `Ctrl+H`, `Ctrl+L` | The page to the left, to the right (wraps round) |
 | `Ctrl+1` … `Ctrl+4` | The Search, Installed, Updates and Settings pages |
 | `↓`, `Enter`, `Tab` | From the search field to the list |
 | `j` `k`, `↑` `↓` | Move in the list; scroll the details |

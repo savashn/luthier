@@ -1292,6 +1292,24 @@ mod tests {
   }
 
   #[test]
+  fn ctrl_h_and_ctrl_l_step_through_the_pages_and_wrap() {
+    let ui = window(960);
+    rows(&ui, 2);
+    ctrl(&ui, "l");
+    assert_eq!(ui.get_page(), Page::Installed);
+    ctrl(&ui, "l");
+    ctrl(&ui, "l");
+    assert_eq!(ui.get_page(), Page::Settings);
+    ctrl(&ui, "l");
+    assert_eq!(ui.get_page(), Page::Search, "wraps to the first");
+    ctrl(&ui, "h");
+    assert_eq!(ui.get_page(), Page::Settings, "wraps to the last");
+    ctrl(&ui, "h");
+    assert_eq!(ui.get_page(), Page::Updates);
+    assert_eq!(ui.get_query(), "", "nothing leaked into the search field");
+  }
+
+  #[test]
   fn shift_u_upgrades_all_and_u_the_selected_update_and_shift_a_tidies() {
     let ui = window(960);
     rows(&ui, 2);

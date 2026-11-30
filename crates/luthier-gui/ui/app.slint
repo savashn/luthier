@@ -309,6 +309,17 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Ctrl+H and Ctrl+L: the page to the left or right, wrapping round.
+    function step-page(by: int) {
+        let here = root.page == Page.search ? 0
+            : root.page == Page.installed ? 1
+            : root.page == Page.updates ? 2 : 3;
+        let next = mod(here + by + 4, 4);
+        root.switch-page(next == 0 ? Page.search
+            : next == 1 ? Page.installed
+            : next == 2 ? Page.updates : Page.settings);
+    }
+
     function cycle(index: int, count: int) -> int {
         return mod(index + 1, count);
     }
@@ -403,7 +414,9 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if event.modifiers.control {
-                if event.text == "f" || event.text == "l" { root.switch-page(Page.search); return accept; }
+                if event.text == "f" { root.switch-page(Page.search); return accept; }
+                if event.text == "h" { root.step-page(-1); return accept; }
+                if event.text == "l" { root.step-page(1); return accept; }
                 if event.text == "1" { root.switch-page(Page.search); return accept; }
                 if event.text == "2" { root.switch-page(Page.installed); return accept; }
                 if event.text == "3" { root.switch-page(Page.updates); return accept; }
@@ -953,6 +966,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     Shortcut { keys: "/  Ctrl+F"; action: "Search"; }
+                    Shortcut { keys: "Ctrl+H  Ctrl+L"; action: "Previous, next page"; }
                     Shortcut { keys: "Ctrl+1 2 3 4"; action: "Search, Installed, Updates, Settings"; }
                     Shortcut { keys: "↓  Enter  Tab"; action: "From search to the list"; }
                     Shortcut { keys: "j k  ↑ ↓"; action: "Move in the list, scroll details"; }
