@@ -1018,7 +1018,12 @@ impl Session {
       return Ok(None);
     }
     for package in &resolution.order {
-      if !matches!(package.disposition, Disposition::Upgrade { .. }) {
+      // A change of formats places the package again too, replacing the
+      // bundles it keeps along with adding or dropping the others.
+      if !matches!(
+        package.disposition,
+        Disposition::Upgrade { .. } | Disposition::Reformat
+      ) {
         continue;
       }
       let Some(installed) = state.get(package.id()) else {

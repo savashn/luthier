@@ -4796,6 +4796,35 @@ fn search_keeps_only_what_its_filters_name() {
 }
 
 #[test]
+fn changing_formats_does_not_delete_what_the_user_changed() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  let edited = fixture
+    .vst3_dir()
+    .join("Testsynth.vst3/Contents/Resources/moduleinfo.json");
+  std::fs::write(&edited, b"{\"mine\": true}").unwrap();
+
+  let output = fixture
+    .luthier()
+    .args(["install", "testsynth", "--format", "vst3"])
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(5), "{}", stdout_of(&output));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("moduleinfo.json"));
+  assert_eq!(std::fs::read(&edited).unwrap(), b"{\"mine\": true}");
+  assert_eq!(installed_formats(&fixture), (true, true));
+
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "--force", "testsynth", "--format", "vst3"]),
+  );
+  assert_eq!(installed_formats(&fixture), (false, true));
+}
+
+#[test]
 fn every_format_asked_for_brings_back_one_removed() {
   let fixture = Fixture::new();
   let artifact = fixture.make_artifact("Testsynth");
