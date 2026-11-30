@@ -991,11 +991,21 @@ impl Session {
   fn on_system(&self, resolution: &Resolution<'_>) -> Vec<AlreadyOnSystem> {
     resolution
       .to_install()
-      .filter_map(|package| Some((package.id(), package.artifact?)))
+      .filter_map(|package| Some((package, package.artifact?)))
       // The installer's own choice of rules: an artifact that defers to its
       // archive installs what the archive holds, whatever it declares.
       .filter(|(_, artifact)| !artifact.derive_install)
-      .flat_map(|(id, artifact)| self.already_on_system(&self.first_walk, id, &artifact.install))
+      .flat_map(|(package, artifact)| {
+        // Only what it installs in: a copy of a format nobody chose is no
+        // second copy.
+        let rules: Vec<luthier_manifest::InstallRule> = artifact
+          .install
+          .iter()
+          .filter(|rule| package.formats.installs(&rule.format))
+          .cloned()
+          .collect();
+        self.already_on_system(&self.first_walk, package.id(), &rules)
+      })
       .collect()
   }
 

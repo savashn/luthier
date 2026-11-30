@@ -4908,6 +4908,36 @@ fn taking_a_format_from_an_engine_warns_of_no_content_left_silent() {
   assert!(output.status.success(), "{text}");
   assert!(!text.contains("nothing to play"), "{text}");
 }
+
+#[test]
+fn a_system_copy_of_a_format_not_chosen_is_not_reported() {
+  let fixture = Fixture::new();
+  let system = fixture.dir.path().join("system");
+  std::fs::create_dir_all(system.join("vst3/Twice.vst3")).unwrap();
+  let artifact = fixture.make_artifact("Twice");
+  fixture.add_plugin("twice", "1.0.0", &artifact, &[]);
+
+  let assert = fixture
+    .luthier_seeing(&system)
+    .args(["install", "twice", "--format", "clap"])
+    .assert()
+    .success();
+  let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+  assert!(!stderr.contains("Twice.vst3"), "{stderr}");
+
+  // Chosen, the same copy is reported.
+  let other = Fixture::new();
+  let artifact = other.make_artifact("Twice");
+  other.add_plugin("twice", "1.0.0", &artifact, &[]);
+  let assert = other
+    .luthier_seeing(&system)
+    .args(["install", "twice", "--format", "vst3"])
+    .assert()
+    .success();
+  let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+  assert!(stderr.contains("Twice.vst3"), "{stderr}");
+}
+
 #[test]
 fn keep_going_fails_only_the_package_whose_formats_are_gone() {
   let fixture = Fixture::new();
