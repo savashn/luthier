@@ -4794,3 +4794,92 @@ fn search_keeps_only_what_its_filters_name() {
   assert!(!typo.status.success());
   assert!(String::from_utf8_lossy(&typo.stderr).contains("unknown category"));
 }
+
+#[test]
+fn every_format_asked_for_brings_back_one_removed() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  run_ok(
+    fixture
+      .luthier()
+      .args(["remove", "testsynth", "--format", "vst3"]),
+  );
+  assert_eq!(installed_formats(&fixture), (true, false));
+
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "clap,vst3,lv2"]),
+  );
+  assert_eq!(installed_formats(&fixture), (true, true));
+}
+
+#[test]
+fn a_release_nobody_narrowed_installs_a_format_its_source_did_not_claim() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin_derived_claiming("testsynth", "1.2.3", &artifact, &["clap"]);
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  assert_eq!(installed_formats(&fixture), (true, true));
+}
+
+#[test]
+fn keep_going_fails_only_the_package_whose_formats_are_gone() {
+  let fixture = Fixture::new();
+  let synth = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &synth, &[]);
+  let other = fixture.make_artifact("Otherfx");
+  fixture.add_plugin("otherfx", "1.0.0", &other, &[]);
+  let file = fixture.root().join("declared.toml");
+  std::fs::create_dir_all(fixture.root()).unwrap();
+  std::fs::write(
+    &file,
+    "[meta]\nschema = 1\nluthier = \"0.8.0\"\nexported = \"1970-01-01T00:00:00Z\"\n\
+     pinned = false\n\n\
+     [[package]]\nid = \"otherfx\"\nreason = \"explicit\"\n\n\
+     [[package]]\nid = \"testsynth\"\nreason = \"explicit\"\nformats = [\"lv2\"]\n",
+  )
+  .unwrap();
+
+  let without = fixture.luthier().arg("import").arg(&file).output().unwrap();
+  assert!(!without.status.success());
+  assert!(installed(&fixture).is_empty());
+
+  let output = fixture
+    .luthier()
+    .args(["import", "--keep-going"])
+    .arg(&file)
+    .output()
+    .unwrap();
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(!output.status.success(), "{stderr}");
+  assert!(stderr.contains("testsynth"), "{stderr}");
+  assert_eq!(installed(&fixture), ["otherfx"]);
+}
+
+#[test]
+fn an_empty_formats_list_in_a_file_drops_the_choice_made_by_hand() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin("testsynth", "1.2.3", &artifact, &[]);
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "clap"]),
+  );
+
+  let file = fixture.root().join("declared.toml");
+  std::fs::write(
+    &file,
+    "[meta]\nschema = 1\nluthier = \"0.8.0\"\nexported = \"1970-01-01T00:00:00Z\"\n\
+     pinned = false\n\n\
+     [[package]]\nid = \"testsynth\"\nreason = \"explicit\"\nformats = []\n",
+  )
+  .unwrap();
+  run_ok(fixture.luthier().arg("import").arg(&file));
+  assert_eq!(installed_formats(&fixture), (true, true));
+  let exported = run_ok(fixture.luthier().arg("export"));
+  assert!(!exported.contains("formats"), "{exported}");
+}

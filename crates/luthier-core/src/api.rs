@@ -335,6 +335,9 @@ impl Session {
   /// ([`InstallOutcome::failed`]), and what needs it is not tried.
   pub fn keep_going(mut self, keep_going: bool) -> Self {
     self.keep_going = keep_going;
+    // A format chosen for one package that its release no longer offers
+    // fails that package, not the run.
+    self.formats.lenient = keep_going;
     self
   }
 
@@ -1521,6 +1524,17 @@ impl Session {
     progress: &mut dyn Progress,
     warnings: &mut Vec<String>,
   ) -> Result<(InstalledPackage, Vec<AlreadyOnSystem>)> {
+    // Let through by `--keep-going` to fail here, alone and before its
+    // download, rather than the whole resolution.
+    if package.formats.matches_nothing(artifact) {
+      return Err(Error::Resolve(ResolveError::NoChosenFormat {
+        id: package.id().clone(),
+        offered: crate::formats::offered(artifact)
+          .into_iter()
+          .filter(crate::formats::is_choosable)
+          .collect(),
+      }));
+    }
     let fetched = downloader
       .fetch(
         &artifact.source.url,
@@ -1598,12 +1612,14 @@ impl Session {
       &artifact.install
     };
 
-    // Only the formats chosen for it. A release whose rules are read from
-    // its archive may not hold one its source claimed: what was chosen and
-    // is not there is refused rather than recorded as a package of nothing.
+    // Only the formats chosen for it, where anything chose; a package
+    // nobody narrowed installs every rule, including a format its source
+    // did not claim. A release whose rules are read from its archive may
+    // not hold one that was chosen: then it is refused rather than
+    // recorded as a package of nothing.
     let chosen: Vec<luthier_manifest::InstallRule> = rules
       .iter()
-      .filter(|rule| package.formats.install.contains(&rule.format))
+      .filter(|rule| package.formats.installs(&rule.format))
       .cloned()
       .collect();
     if chosen.is_empty() && !rules.is_empty() && content.is_none() {
@@ -1771,6 +1787,7 @@ impl Session {
       .per_package
       .get(&installed.id)
       .or(self.formats.chosen.as_ref())
+      .filter(|chosen| !chosen.is_empty())
     else {
       return Ok(None);
     };

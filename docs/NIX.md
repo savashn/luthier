@@ -182,7 +182,7 @@ programs.luthier.packages = [
 |---|---|---|
 | `id` | — | The package ID, as `luthier search` shows it. |
 | `version` | `null` | Hold the package at exactly this version. `null` installs the newest and leaves upgrading to `luthier upgrade`. |
-| `formats` | `null` | Install it only in these: any of `"clap"`, `"vst3"`, `"lv2"`. `null` uses `formats` below, or every format it offers. |
+| `formats` | `null` | Install it only in these: any of `"clap"`, `"vst3"`, `"lv2"`. `null` uses `formats` below, or every format it offers, and drops a choice made by hand or in the app. |
 | `pin` | `null` | `true` pins it, so `luthier upgrade` and the app's Upgrade all leave it: at `version`, or without one at the version installed. `false` unpins it. `null` leaves a pin made by hand as it is. |
 
 A package without a version is installed at the newest version the registry

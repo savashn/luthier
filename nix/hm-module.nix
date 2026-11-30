@@ -138,7 +138,11 @@ let
         reason = "explicit";
       }
       // optionalAttrs (p.version != null) { inherit (p) version; }
-      // optionalAttrs (p.formats != null) { inherit (p) formats; }
+      # An empty list drops a choice made by hand or in the desktop app,
+      # so `null` installs in `formats`, or every format, as it says.
+      // {
+        formats = if p.formats == null then [ ] else p.formats;
+      }
       // optionalAttrs (p.pin == true && p.version != null) { pin = p.version; }
     ) cfg.packages;
   };

@@ -67,9 +67,12 @@ pub struct PackageEntry {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub pin: Option<Version>,
   /// The plugin formats the user chose for it, installed in the same on
-  /// import. Absent when nobody chose: every format it offers.
-  #[serde(default, skip_serializing_if = "Vec::is_empty")]
-  pub formats: Vec<luthier_manifest::Format>,
+  /// import. Absent when nobody chose, and then an import keeps whatever
+  /// the importing machine chose for it. Empty (`formats = []`) says
+  /// nobody chooses: an import drops a choice recorded there, and the
+  /// package installs in the preference, or in every format it offers.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub formats: Option<Vec<luthier_manifest::Format>>,
 }
 
 /// jiff's `Timestamp` has no serde impl that round-trips through TOML's own
@@ -103,7 +106,7 @@ impl EnvFile {
         registry: p.registry.clone(),
         reason: p.reason,
         pin: p.pin.clone(),
-        formats: p.chosen_formats.clone().unwrap_or_default(),
+        formats: p.chosen_formats.clone(),
       })
       .collect();
     packages.sort_by(|a, b| a.id.cmp(&b.id));
@@ -120,7 +123,8 @@ impl EnvFile {
   }
 
   /// The formats the file records per package, as
-  /// [`crate::api::Session::formats`] takes them.
+  /// [`crate::api::Session::formats`] takes them: an empty set for an
+  /// empty list, which drops the choice recorded.
   pub fn chosen_formats(
     &self,
   ) -> std::collections::BTreeMap<PackageId, std::collections::BTreeSet<luthier_manifest::Format>>
@@ -128,8 +132,7 @@ impl EnvFile {
     self
       .packages
       .iter()
-      .filter(|p| !p.formats.is_empty())
-      .map(|p| (p.id.clone(), p.formats.iter().cloned().collect()))
+      .filter_map(|p| Some((p.id.clone(), p.formats.as_ref()?.iter().cloned().collect())))
       .collect()
   }
 
@@ -317,6 +320,62 @@ mod tests {
       .replace("schema = 1", "schema = 99");
     let err = EnvFile::from_toml(&text, "env.toml").unwrap_err();
     assert!(err.to_string().contains("upgrade luthier"), "{err}");
+  }
+
+  fn loose_file(formats_line: &str) -> String {
+    format!(
+      "\
+[meta]
+schema = 1
+luthier = \"0.1.0\"
+exported = \"2026-09-06T21:15:00Z\"
+pinned = false
+
+[[package]]
+id = \"dexed\"
+reason = \"explicit\"
+{formats_line}
+"
+    )
+  }
+
+  #[test]
+  fn a_package_with_no_formats_line_asks_nothing_of_its_formats() {
+    let file = EnvFile::from_toml(&loose_file(""), "env.toml").unwrap();
+    assert!(file.chosen_formats().is_empty());
+  }
+
+  #[test]
+  fn an_empty_formats_list_drops_the_choice_recorded() {
+    let file = EnvFile::from_toml(&loose_file("formats = []"), "env.toml").unwrap();
+    let chosen = file.chosen_formats();
+    assert_eq!(
+      chosen.get(&PackageId::new("dexed").unwrap()),
+      Some(&std::collections::BTreeSet::new())
+    );
+  }
+
+  #[test]
+  fn a_formats_list_is_the_choice_for_that_package() {
+    let file = EnvFile::from_toml(&loose_file("formats = [\"clap\"]"), "env.toml").unwrap();
+    assert_eq!(
+      file.chosen_formats().get(&PackageId::new("dexed").unwrap()),
+      Some(&std::collections::BTreeSet::from([Format::Clap]))
+    );
+  }
+
+  #[test]
+  fn an_export_writes_formats_only_where_someone_chose() {
+    let mut chose = package("surge-xt", "1.3.4", InstallReason::Explicit);
+    chose.chosen_formats = Some(vec![Format::Vst3]);
+    let state = state_with(vec![
+      chose,
+      package("dexed", "1.0.1", InstallReason::Explicit),
+    ]);
+    let file = EnvFile::from_state(&state, true);
+    let back = EnvFile::from_toml(&file.to_toml().unwrap(), "env.toml").unwrap();
+    assert_eq!(back.packages[0].formats, None);
+    assert_eq!(back.packages[1].formats, Some(vec![Format::Vst3]));
   }
 
   #[test]

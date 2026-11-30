@@ -35,6 +35,14 @@ pub fn offered(artifact: &Artifact) -> BTreeSet<Format> {
   }
 }
 
+/// Every plugin format. Chosen as a whole it means all of them: the
+/// package installs every plugin format it offers, in later releases too,
+/// whatever the preference says. This is what "all" answers to the
+/// question, and every box ticked, ask for.
+pub fn every() -> BTreeSet<Format> {
+  BTreeSet::from([Format::Clap, Format::Vst3, Format::Lv2])
+}
+
 /// What a command was told about formats.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FormatSelection {
@@ -43,12 +51,18 @@ pub struct FormatSelection {
   /// a dependency is not what the user was asked about.
   pub chosen: Option<BTreeSet<Format>>,
   /// Asked for per package, as an export file records it. Wins over
-  /// `chosen`, since it is the more specific.
+  /// `chosen`, since it is the more specific. An empty set drops the
+  /// choice recorded for the package: it installs in the preference, or in
+  /// everything it offers, as if nobody had ever chosen.
   pub per_package: BTreeMap<PackageId, BTreeSet<Format>>,
   /// The configuration's `formats`: what to install when nothing else
   /// decides. A preference, not a requirement — a package that offers none
   /// of them installs what it offers rather than nothing.
   pub preference: Option<BTreeSet<Format>>,
+  /// A choice that matches nothing a package offers fails that package
+  /// when it is installed, rather than the whole resolution: what
+  /// `--keep-going` asks for. [`Effective::matches_nothing`] says which.
+  pub lenient: bool,
 }
 
 impl FormatSelection {
@@ -58,6 +72,7 @@ impl FormatSelection {
     chosen: None,
     per_package: BTreeMap::new(),
     preference: None,
+    lenient: false,
   };
 
   /// The formats to install `id` in, from `artifact`.
@@ -65,7 +80,8 @@ impl FormatSelection {
   /// `Err` carries what the package offers, when a choice the user made for
   /// it explicitly matches none of it: installing everything instead would
   /// install what they said they did not want, and nothing would record a
-  /// package with no files.
+  /// package with no files. Under [`FormatSelection::lenient`] that is
+  /// `Ok`, and [`Effective::matches_nothing`].
   pub fn effective(
     &self,
     id: &PackageId,
@@ -76,66 +92,70 @@ impl FormatSelection {
     let offered = artifact.map(offered).unwrap_or_default();
     let (plugins, fixed): (BTreeSet<Format>, BTreeSet<Format>) =
       offered.iter().cloned().partition(is_choosable);
-    let everything = || Effective {
-      install: offered.clone(),
-      chosen: None,
-      explicit: false,
-    };
     if plugins.is_empty() {
-      return Ok(everything());
+      return Ok(Effective::everything(offered, false));
     }
-    let with_fixed = |chosen: &BTreeSet<Format>| chosen.union(&fixed).cloned().collect();
+    // Narrowed to `wanted`: what it offers of them, and the rules for
+    // exactly those. A release whose rules are read from its archive may
+    // hold a format its source did not claim, and one that was asked for
+    // is installed all the same.
+    let narrowed =
+      |wanted: &BTreeSet<Format>, chosen: Option<BTreeSet<Format>>, explicit| Effective {
+        install: plugins
+          .intersection(wanted)
+          .chain(fixed.iter())
+          .cloned()
+          .collect(),
+        chosen,
+        explicit,
+        keep: Some(wanted.clone()),
+      };
 
     let explicit = self
       .per_package
       .get(id)
       .or(if root { self.chosen.as_ref() } else { None });
-    if let Some(explicit) = explicit {
-      let chosen: BTreeSet<Format> = plugins.intersection(explicit).cloned().collect();
-      if chosen.is_empty() {
-        return Err(plugins);
+    match explicit {
+      // The recorded choice is dropped, so it is not kept below.
+      Some(explicit) if explicit.is_empty() => {
+        return Ok(self.unchosen(&plugins, offered, narrowed, true));
       }
-      return Ok(Effective {
-        install: with_fixed(&chosen),
-        chosen: Some(chosen),
-        explicit: true,
-      });
+      Some(explicit) => {
+        if plugins.is_disjoint(explicit) && !self.lenient {
+          return Err(plugins);
+        }
+        return Ok(narrowed(explicit, Some(explicit.clone()), true));
+      }
+      None => {}
     }
 
     // A choice made once holds until another is made: an upgrade installs
     // what the user picked, not what the new release happens to offer. A
     // package nobody chose formats for gets what it offers each time, new
-    // formats included.
+    // formats included. The choice is kept whole, so a format the user
+    // asked for and this release lacks comes back with one that has it.
     let kept = installed
       .and_then(|package| package.chosen_formats.as_ref())
-      .map(|chosen| {
-        chosen
-          .iter()
-          .filter(|f| plugins.contains(f))
-          .cloned()
-          .collect::<BTreeSet<_>>()
-      })
-      .filter(|kept| !kept.is_empty());
+      .map(|chosen| chosen.iter().cloned().collect::<BTreeSet<_>>())
+      .filter(|kept| !plugins.is_disjoint(kept));
     if let Some(kept) = kept {
-      return Ok(Effective {
-        install: with_fixed(&kept),
-        chosen: Some(kept),
-        explicit: false,
-      });
+      return Ok(narrowed(&kept, Some(kept.clone()), false));
     }
+    Ok(self.unchosen(&plugins, offered, narrowed, false))
+  }
 
-    let preferred: Option<BTreeSet<Format>> = self
-      .preference
-      .as_ref()
-      .map(|preference| plugins.intersection(preference).cloned().collect())
-      .filter(|preferred: &BTreeSet<Format>| !preferred.is_empty());
-    match preferred {
-      Some(preferred) => Ok(Effective {
-        install: with_fixed(&preferred),
-        chosen: None,
-        explicit: false,
-      }),
-      None => Ok(everything()),
+  /// What a package nobody chose for installs: the preference, where it
+  /// offers any of it, else everything.
+  fn unchosen(
+    &self,
+    plugins: &BTreeSet<Format>,
+    offered: BTreeSet<Format>,
+    narrowed: impl Fn(&BTreeSet<Format>, Option<BTreeSet<Format>>, bool) -> Effective,
+    explicit: bool,
+  ) -> Effective {
+    match &self.preference {
+      Some(preference) if !plugins.is_disjoint(preference) => narrowed(preference, None, explicit),
+      _ => Effective::everything(offered, explicit),
     }
   }
 }
@@ -143,7 +163,7 @@ impl FormatSelection {
 /// The formats one package installs in, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effective {
-  /// What its install rules are filtered to.
+  /// What it installs in, as far as its release says: what a plan shows.
   pub install: BTreeSet<Format>,
   /// The user's choice to record in state, which later commands keep:
   /// `None` when nobody chose, so the package keeps installing everything
@@ -151,9 +171,35 @@ pub struct Effective {
   pub chosen: Option<BTreeSet<Format>>,
   /// Whether this command made the choice, rather than keeping one.
   pub explicit: bool,
+  /// The plugin formats whose install rules are used; `None` uses every
+  /// rule, which is what a package nobody narrowed installs — everything
+  /// its archive turns out to hold, whatever its source claimed.
+  pub keep: Option<BTreeSet<Format>>,
 }
 
 impl Effective {
+  fn everything(offered: BTreeSet<Format>, explicit: bool) -> Self {
+    Self {
+      install: offered,
+      chosen: None,
+      explicit,
+      keep: None,
+    }
+  }
+
+  /// Whether an install rule for `format` is used.
+  pub fn installs(&self, format: &Format) -> bool {
+    !is_choosable(format) || self.keep.as_ref().is_none_or(|keep| keep.contains(format))
+  }
+
+  /// Whether a choice was made that none of the plugin formats `artifact`
+  /// offers meets, which only [`FormatSelection::lenient`] lets through:
+  /// the package is then refused when it is installed.
+  pub fn matches_nothing(&self, artifact: &Artifact) -> bool {
+    let plugins: BTreeSet<Format> = offered(artifact).into_iter().filter(is_choosable).collect();
+    !artifact.derive_install && !plugins.is_empty() && plugins.iter().all(|f| !self.installs(f))
+  }
+
   /// Whether `installed` already matches, so the package need not be
   /// installed again at the same version.
   ///
@@ -337,6 +383,184 @@ mod tests {
     );
   }
 
+  fn derived(claims: &[Format]) -> Artifact {
+    Artifact {
+      install: Vec::new(),
+      derive_install: true,
+      ..artifact(claims)
+    }
+  }
+
+  fn installed_choosing(chosen: Option<&[Format]>) -> InstalledPackage {
+    InstalledPackage {
+      chosen_formats: chosen.map(<[Format]>::to_vec),
+      id: id(),
+      name: "Surge XT".into(),
+      version: semver::Version::new(1, 0, 0),
+      registry: "extras".into(),
+      manifest_digest: Sha256Hash::from_bytes([1; 32]),
+      reason: crate::state::InstallReason::Explicit,
+      pin: None,
+      installed_at: jiff::Timestamp::now(),
+      formats: Vec::new(),
+      content: Vec::new(),
+      artifacts: Vec::new(),
+      dependencies: Vec::new(),
+      files: Vec::new(),
+    }
+  }
+
+  fn chosen(formats: &[Format]) -> FormatSelection {
+    FormatSelection {
+      chosen: Some(set(formats)),
+      ..FormatSelection::DEFAULT
+    }
+  }
+
+  #[test]
+  fn every_format_chosen_installs_all_offered_whatever_the_preference() {
+    let a = artifact(&ALL);
+    let selection = FormatSelection {
+      preference: Some(set(&[Format::Clap])),
+      ..chosen(&ALL)
+    };
+    let effective = selection.effective(&id(), true, Some(&a), None).unwrap();
+    assert_eq!(effective.install, set(&ALL));
+    assert_eq!(effective.chosen, Some(every()));
+  }
+
+  #[test]
+  fn every_format_chosen_replaces_a_narrower_choice_kept() {
+    let a = artifact(&ALL);
+    let kept = installed_choosing(Some(&[Format::Clap]));
+    let effective = chosen(&ALL)
+      .effective(&id(), true, Some(&a), Some(&kept))
+      .unwrap();
+    assert!(!effective.satisfied_by(&kept), "a change of formats");
+    assert_eq!(effective.install, set(&ALL));
+  }
+
+  #[test]
+  fn a_choice_kept_is_kept_whole_through_a_release_lacking_part_of_it() {
+    let a = artifact(&[Format::Clap, Format::Vst3]);
+    let kept = installed_choosing(Some(&[Format::Clap, Format::Lv2]));
+    let effective = FormatSelection::DEFAULT
+      .effective(&id(), false, Some(&a), Some(&kept))
+      .unwrap();
+    assert_eq!(effective.install, set(&[Format::Clap]));
+    assert_eq!(effective.chosen, Some(set(&[Format::Clap, Format::Lv2])));
+    assert!(effective.satisfied_by(&kept));
+  }
+
+  #[test]
+  fn an_empty_choice_from_a_file_drops_the_one_recorded() {
+    let a = artifact(&ALL);
+    let kept = installed_choosing(Some(&[Format::Clap]));
+    let selection = FormatSelection {
+      per_package: BTreeMap::from([(id(), BTreeSet::new())]),
+      ..FormatSelection::DEFAULT
+    };
+    let effective = selection
+      .effective(&id(), true, Some(&a), Some(&kept))
+      .unwrap();
+    assert_eq!(effective.install, set(&ALL));
+    assert_eq!(effective.chosen, None);
+    assert!(!effective.satisfied_by(&kept), "the recorded choice goes");
+    assert!(effective.satisfied_by(&installed_choosing(None)));
+  }
+
+  #[test]
+  fn an_empty_choice_from_a_file_installs_the_preference() {
+    let a = artifact(&ALL);
+    let kept = installed_choosing(Some(&[Format::Clap]));
+    let selection = FormatSelection {
+      per_package: BTreeMap::from([(id(), BTreeSet::new())]),
+      preference: Some(set(&[Format::Lv2])),
+      ..FormatSelection::DEFAULT
+    };
+    let effective = selection
+      .effective(&id(), true, Some(&a), Some(&kept))
+      .unwrap();
+    assert_eq!(effective.install, set(&[Format::Lv2]));
+    assert_eq!(effective.chosen, None);
+  }
+
+  #[test]
+  fn when_lenient_a_choice_matching_nothing_is_left_for_the_install_to_refuse() {
+    let a = artifact(&[Format::Vst3, Format::Lv2]);
+    let selection = FormatSelection {
+      lenient: true,
+      ..chosen(&[Format::Clap])
+    };
+    let effective = selection.effective(&id(), true, Some(&a), None).unwrap();
+    assert!(effective.matches_nothing(&a));
+  }
+
+  #[test]
+  fn a_choice_that_matches_something_does_not_match_nothing() {
+    let a = artifact(&ALL);
+    let effective = chosen(&[Format::Clap])
+      .effective(&id(), true, Some(&a), None)
+      .unwrap();
+    assert!(!effective.matches_nothing(&a));
+  }
+
+  #[test]
+  fn a_release_read_from_its_archive_is_never_refused_before_it_is_open() {
+    let a = derived(&[Format::Vst3]);
+    let selection = FormatSelection {
+      lenient: true,
+      ..chosen(&[Format::Clap])
+    };
+    let effective = selection.effective(&id(), true, Some(&a), None).unwrap();
+    assert!(!effective.matches_nothing(&a));
+    assert!(effective.installs(&Format::Clap));
+  }
+
+  #[test]
+  fn with_nothing_narrowing_it_every_rule_the_archive_holds_is_used() {
+    let a = derived(&[Format::Clap]);
+    let effective = FormatSelection::DEFAULT
+      .effective(&id(), true, Some(&a), None)
+      .unwrap();
+    assert_eq!(effective.keep, None);
+    assert!(
+      effective.installs(&Format::Lv2),
+      "unclaimed, still installed"
+    );
+  }
+
+  #[test]
+  fn a_format_asked_for_is_installed_even_where_its_source_did_not_claim_it() {
+    let a = derived(&[Format::Clap]);
+    let effective = chosen(&[Format::Clap, Format::Lv2])
+      .effective(&id(), true, Some(&a), None)
+      .unwrap();
+    assert!(effective.installs(&Format::Lv2));
+    assert!(!effective.installs(&Format::Vst3));
+  }
+
+  #[test]
+  fn a_preference_narrows_the_rules_used() {
+    let a = artifact(&ALL);
+    let selection = FormatSelection {
+      preference: Some(set(&[Format::Clap])),
+      ..FormatSelection::DEFAULT
+    };
+    let effective = selection.effective(&id(), false, Some(&a), None).unwrap();
+    assert!(effective.installs(&Format::Clap));
+    assert!(!effective.installs(&Format::Vst3));
+    assert_eq!(effective.chosen, None, "a preference is not recorded");
+  }
+
+  #[test]
+  fn library_rules_are_used_whatever_was_chosen() {
+    let a = artifact(&[Format::Clap, Format::Library]);
+    let effective = chosen(&[Format::Clap])
+      .effective(&id(), true, Some(&a), None)
+      .unwrap();
+    assert!(effective.installs(&Format::Library));
+  }
   #[test]
   fn plugin_formats_are_parsed_and_anything_else_refused() {
     assert_eq!(parse_list(["clap,vst3", "lv2"]), Ok(set(&ALL)));
