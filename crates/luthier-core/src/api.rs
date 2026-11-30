@@ -3445,13 +3445,15 @@ impl ArtifactSizes {
     let mut total = 0;
     let mut largest = 0;
     let mut by_root = BTreeMap::new();
-    for artifact in resolution.to_install().filter_map(|p| p.artifact) {
-      let Some(size) = artifact.size else {
+    for package in resolution.to_install() {
+      let Some(size) = package.artifact.and_then(|a| a.size) else {
         continue;
       };
       total += size;
       largest = largest.max(size);
-      *by_root.entry(Self::root_of(artifact, layout)).or_default() += size;
+      *by_root
+        .entry(Self::root_of(&package.formats.install, layout))
+        .or_default() += size;
     }
     Self {
       total,
@@ -3460,14 +3462,14 @@ impl ArtifactSizes {
     }
   }
 
-  /// Where most of an artifact's bytes land. Content goes to the library
-  /// root; a plugin to the root of the first format this build installs.
-  fn root_of(artifact: &luthier_manifest::Artifact, layout: &Layout) -> PathBuf {
-    if artifact.provides.contains(&Format::Library) {
+  /// Where most of a package installed in `formats` lands. Content goes to
+  /// the library root; a plugin to the root of the first format it is
+  /// installed in, which may be on a disk of its own.
+  fn root_of(formats: &BTreeSet<Format>, layout: &Layout) -> PathBuf {
+    if formats.contains(&Format::Library) {
       return layout.library_root().to_path_buf();
     }
-    artifact
-      .provides
+    formats
       .iter()
       .find_map(|format| layout.plugin_root(format))
       .unwrap_or(layout.data_dir())
@@ -4699,6 +4701,33 @@ mod tests {
     assert!(plan.prune_withheld.is_some());
   }
 
+  #[test]
+  fn a_package_is_charged_to_the_disk_of_the_format_it_installs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let vst3 = dir.path().join("big-disk");
+    let layout = Layout::rooted_at(dir.path()).with_locations(&crate::layout::Locations {
+      vst3: Some(vst3.clone()),
+      ..Default::default()
+    });
+    let only_vst3 = BTreeSet::from([Format::Vst3]);
+    assert_eq!(ArtifactSizes::root_of(&only_vst3, &layout), vst3);
+    let only_clap = BTreeSet::from([Format::Clap]);
+    assert_eq!(
+      ArtifactSizes::root_of(&only_clap, &layout),
+      layout.plugin_root(&Format::Clap).unwrap()
+    );
+  }
+
+  #[test]
+  fn content_is_charged_to_the_library_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::rooted_at(dir.path());
+    let formats = BTreeSet::from([Format::Clap, Format::Library]);
+    assert_eq!(
+      ArtifactSizes::root_of(&formats, &layout),
+      layout.library_root()
+    );
+  }
   #[test]
   fn a_failure_does_not_name_its_package_twice() {
     let id = PackageId::new("kit").unwrap();
