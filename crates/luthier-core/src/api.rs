@@ -726,14 +726,25 @@ impl Session {
     if url.scheme() != "https" {
       return Ok(None);
     }
+    // Nothing is fetched to, or created under, a cache on a disk that is
+    // not there: that would fill the disk underneath its mount point.
+    if self.require_locations(&[LocationKind::Cache]).is_err() {
+      return Ok(None);
+    }
     let name = {
       use sha2::Digest;
       luthier_manifest::Sha256Hash::from_bytes(sha2::Sha256::digest(url.as_str().as_bytes()).into())
         .to_string()
     };
-    let path = self.layout.image_cache_dir().join(name);
-    if path.is_file() {
-      return Ok(Some(path));
+    let dir = self.layout.image_cache_dir();
+    // Named with the extension of what it is: a reader that picks its
+    // decoder by the name, as Slint's does, opens nothing without one.
+    if let Some(kept) = PICTURE_EXTENSIONS
+      .iter()
+      .map(|extension| dir.join(format!("{name}.{extension}")))
+      .find(|path| path.is_file())
+    {
+      return Ok(Some(kept));
     }
     if self.offline {
       return Ok(None);
@@ -742,10 +753,11 @@ impl Session {
       .impatient()
       .get(&url, MAX_IMAGE_BYTES)
       .await?;
-    if !is_picture(&bytes) {
+    let Some(extension) = picture_extension(&bytes) else {
       return Ok(None);
-    }
-    fsutil::ensure_dir(&self.layout.image_cache_dir())?;
+    };
+    let path = dir.join(format!("{name}.{extension}"));
+    fsutil::ensure_dir(&dir)?;
     fsutil::write_atomic(&path, &bytes)?;
     Ok(Some(path))
   }
@@ -4385,13 +4397,23 @@ fn join_formats(formats: &BTreeSet<Format>) -> String {
     .collect::<Vec<_>>()
     .join(", ")
 }
-/// Whether `bytes` start as a PNG, JPEG, GIF or WebP file does.
-fn is_picture(bytes: &[u8]) -> bool {
-  bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-    || bytes.starts_with(&[0xff, 0xd8, 0xff])
-    || bytes.starts_with(b"GIF87a")
-    || bytes.starts_with(b"GIF89a")
-    || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+/// The extensions [`picture_extension`] gives.
+const PICTURE_EXTENSIONS: [&str; 4] = ["png", "jpg", "gif", "webp"];
+
+/// The extension of the picture `bytes` start as, PNG, JPEG, GIF or WebP;
+/// `None` for anything else.
+fn picture_extension(bytes: &[u8]) -> Option<&'static str> {
+  if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    Some("png")
+  } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+    Some("jpg")
+  } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+    Some("gif")
+  } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    Some("webp")
+  } else {
+    None
+  }
 }
 
 #[cfg(test)]
@@ -4399,13 +4421,22 @@ mod tests {
   use super::*;
 
   #[test]
-  fn only_a_picture_is_kept_as_one() {
-    assert!(is_picture(b"\x89PNG\r\n\x1a\nrest"));
-    assert!(is_picture(&[0xff, 0xd8, 0xff, 0xe0]));
-    assert!(is_picture(b"RIFF\0\0\0\0WEBPVP8 "));
-    assert!(!is_picture(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
-    assert!(!is_picture(b"<!doctype html>"));
-    assert!(!is_picture(b""));
+  fn a_picture_is_named_by_what_it_is() {
+    assert_eq!(picture_extension(b"\x89PNG\r\n\x1a\nrest"), Some("png"));
+    assert_eq!(picture_extension(&[0xff, 0xd8, 0xff, 0xe0]), Some("jpg"));
+    assert_eq!(picture_extension(b"GIF89a..."), Some("gif"));
+    assert_eq!(picture_extension(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+  }
+
+  #[test]
+  fn anything_but_a_picture_has_no_picture_extension() {
+    assert_eq!(
+      picture_extension(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+      None
+    );
+    assert_eq!(picture_extension(b"<!doctype html>"), None);
+    assert_eq!(picture_extension(b"RIFF\0\0\0\0WAVE"), None);
+    assert_eq!(picture_extension(b""), None);
   }
   use crate::config::RegistryConfig;
   use luthier_manifest::Sha256Hash;
@@ -4728,6 +4759,93 @@ mod tests {
       layout.library_root()
     );
   }
+
+  fn manifest_with_image(image: &str) -> String {
+    format!(
+      "schema = 1\nid = \"pictured\"\nname = \"Pictured\"\nkind = \"plugin\"\n\
+       category = \"instrument\"\ntags = [\"synthesizer\"]\n\
+       description = \"Test package pictured.\"\n\
+       image = \"{image}\"\n\
+       license = {{ kind = \"open-source\", spdx = \"GPL-3.0-or-later\" }}\n\
+       \n[[releases]]\nversion = \"1.0.0\"\n"
+    )
+  }
+
+  const IMAGE_URL: &str = "https://example.invalid/pictured.jpg";
+
+  fn image_name() -> String {
+    use sha2::Digest;
+    Sha256Hash::from_bytes(sha2::Sha256::digest(IMAGE_URL.as_bytes()).into()).to_string()
+  }
+
+  #[tokio::test]
+  async fn a_kept_picture_is_found_under_the_extension_of_what_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_reading(
+      dir.path(),
+      &[("pictured.toml", &manifest_with_image(IMAGE_URL))],
+    )
+    .offline(true);
+    let images = session.layout.image_cache_dir();
+    std::fs::create_dir_all(&images).unwrap();
+    let kept = images.join(format!("{}.jpg", image_name()));
+    std::fs::write(&kept, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+
+    let found = session
+      .image(&PackageId::new("pictured").unwrap())
+      .await
+      .unwrap();
+    assert_eq!(found, Some(kept));
+  }
+
+  #[tokio::test]
+  async fn offline_with_no_picture_kept_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session_reading(
+      dir.path(),
+      &[("pictured.toml", &manifest_with_image(IMAGE_URL))],
+    )
+    .offline(true);
+    let found = session
+      .image(&PackageId::new("pictured").unwrap())
+      .await
+      .unwrap();
+    assert_eq!(found, None);
+    assert!(!session.layout.image_cache_dir().exists());
+  }
+
+  #[tokio::test]
+  async fn no_picture_is_fetched_into_a_cache_whose_disk_is_not_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let readable = dir.path().join("readable");
+    std::fs::create_dir_all(&readable).unwrap();
+    std::fs::write(
+      readable.join("pictured.toml"),
+      manifest_with_image(IMAGE_URL),
+    )
+    .unwrap();
+    let unmounted = dir.path().join("unmounted/cache");
+    let layout = Layout::rooted_at(dir.path()).with_locations(&crate::layout::Locations {
+      cache: Some(unmounted.clone()),
+      ..Default::default()
+    });
+    let config = Config {
+      registries: vec![RegistryConfig::new(
+        "first",
+        RegistrySource::Path { path: readable },
+      )],
+      ..Config::default()
+    };
+    let session = Session::new(layout, config).unwrap();
+
+    let found = session
+      .image(&PackageId::new("pictured").unwrap())
+      .await
+      .unwrap();
+    assert_eq!(found, None);
+    assert!(!unmounted.exists(), "the mount point was not created");
+  }
+
   #[test]
   fn a_failure_does_not_name_its_package_twice() {
     let id = PackageId::new("kit").unwrap();
