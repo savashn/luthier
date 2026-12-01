@@ -22,7 +22,7 @@ all-features = true
 # goes in `ignore` with the advisory ID and the reason it does not apply.
 unmaintained = "all"
 # Each of these is unmaintained, not a vulnerability, and reached only
-# through Slint in the desktop app (`luthier-gui`); nothing the command line
+# through Slint in the desktop app (`luthier-desktop`); nothing the command line
 # links pulls any of them in. Slint 1.19 still depends on every one, so
 # there is no version to move to. Drop an entry once Slint stops needing it:
 # cargo-deny then reports the ignore as matching nothing.
@@ -63,11 +63,11 @@ confidence-threshold = 0.9
 
 # The GUI prototype, and nothing else, is GPL-3.0: Slint is
 # GPL-3.0-only (or under licences of its own, which are not SPDX), so the
-# `luthier-gui` binary is distributed under GPL-3.0. The library crates it
+# `luthier-desktop` binary is distributed under GPL-3.0. The library crates it
 # calls stay LGPL-2.1-or-later, and their "or later" is what lets them combine
 # with it. Allowed per crate, so that nothing the CLI links can be GPL-3.0.
 [[licenses.exceptions]]
-crate = "luthier-gui"
+crate = "luthier-desktop"
 allow = ["GPL-3.0-or-later"]
 
 [[licenses.exceptions]]

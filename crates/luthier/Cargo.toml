@@ -1,5 +1,5 @@
 [package]
-name = "luthier-cli"
+name = "luthier"
 description = "Command-line interface for the Luthier package manager."
 version.workspace = true
 edition.workspace = true

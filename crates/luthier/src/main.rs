@@ -91,7 +91,7 @@ fn init_logging(global: &GlobalArgs) {
   let default = match (global.quiet, global.verbose) {
     (true, _) => "error",
     (_, 0) => "warn",
-    (_, 1) => "luthier_core=debug,luthier_cli=debug,luthier_manifest=debug",
+    (_, 1) => "luthier_core=debug,luthier=debug,luthier_manifest=debug",
     _ => "trace",
   };
 

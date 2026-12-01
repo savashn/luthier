@@ -146,7 +146,7 @@ impl Installation {
   /// Works out how `binary`, the running executable, was installed: from
   /// where it is, and whether dpkg or rpm lists it as one of their files.
   pub fn of(binary: &Path) -> Self {
-    let deb_listed = std::fs::read_to_string("/var/lib/dpkg/info/luthier-cli.list")
+    let deb_listed = std::fs::read_to_string("/var/lib/dpkg/info/luthier.list")
       .is_ok_and(|list| list.lines().any(|line| Path::new(line) == binary));
     // Only a binary under /usr can be the .rpm's; asking rpm costs a process.
     // By name: a distribution's own package of it is not ours to replace.
@@ -157,7 +157,7 @@ impl Installation {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|output| {
-          output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "luthier-cli"
+          output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "luthier"
         });
     classify(binary, deb_listed, rpm_owned)
   }
@@ -221,7 +221,7 @@ pub struct Host {
   pub has_dnf: bool,
   /// Whether `sudo` is on PATH, which a package install needs unless root.
   pub has_sudo: bool,
-  /// Whether the desktop app's package, `luthier`, is installed beside the
+  /// Whether the desktop app's package, `luthier-desktop`, is installed beside the
   /// command line's. It depends on exactly the same version, so it moves
   /// with it: updating one alone would have apt or dnf remove the other.
   pub desktop_app: bool,
@@ -234,10 +234,10 @@ impl Host {
       is_root: rustix::process::geteuid().is_root(),
       has_dnf: on_path("dnf"),
       has_sudo: on_path("sudo"),
-      desktop_app: std::path::Path::new("/var/lib/dpkg/info/luthier.list").is_file()
+      desktop_app: std::path::Path::new("/var/lib/dpkg/info/luthier-desktop.list").is_file()
         || (on_path("rpm")
           && std::process::Command::new("rpm")
-            .args(["-q", "luthier"])
+            .args(["-q", "luthier-desktop"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -343,9 +343,9 @@ pub fn plan(
         },
       ));
     }
-    Installation::Standalone { .. } => format!("luthier-cli-{}-linux.tar.gz", host.arch),
-    Installation::Deb => format!("luthier-cli-{}-linux.deb", host.arch),
-    Installation::Rpm => format!("luthier-cli-{}-linux.rpm", host.arch),
+    Installation::Standalone { .. } => format!("luthier-{}-linux.tar.gz", host.arch),
+    Installation::Deb => format!("luthier-{}-linux.deb", host.arch),
+    Installation::Rpm => format!("luthier-{}-linux.rpm", host.arch),
   };
   let asset = release
     .assets
@@ -412,7 +412,7 @@ pub fn plan(
       _ => None,
     };
     if let Some(extension) = extension {
-      let name = format!("luthier-{}-linux.{extension}", host.arch);
+      let name = format!("luthier-desktop-{}-linux.{extension}", host.arch);
       let app = release
         .assets
         .iter()
@@ -822,20 +822,20 @@ mod tests {
     let digest = digest.map_or(String::new(), |d| format!(r#", "digest": "{d}""#));
     format!(
       r#"{{ "tag_name": "{tag}", "assets": [
-        {{ "name": "luthier-cli-x86_64-linux.tar.gz",
-           "browser_download_url": "https://example.invalid/luthier-cli-x86_64-linux.tar.gz",
+        {{ "name": "luthier-x86_64-linux.tar.gz",
+           "browser_download_url": "https://example.invalid/luthier-x86_64-linux.tar.gz",
            "size": 10{digest} }},
-        {{ "name": "luthier-cli-x86_64-linux.deb",
-           "browser_download_url": "https://example.invalid/luthier-cli-x86_64-linux.deb",
-           "size": 20{digest} }},
-        {{ "name": "luthier-cli-x86_64-linux.rpm",
-           "browser_download_url": "https://example.invalid/luthier-cli-x86_64-linux.rpm",
-           "size": 30{digest} }},
         {{ "name": "luthier-x86_64-linux.deb",
            "browser_download_url": "https://example.invalid/luthier-x86_64-linux.deb",
-           "size": 40{digest} }},
+           "size": 20{digest} }},
         {{ "name": "luthier-x86_64-linux.rpm",
            "browser_download_url": "https://example.invalid/luthier-x86_64-linux.rpm",
+           "size": 30{digest} }},
+        {{ "name": "luthier-desktop-x86_64-linux.deb",
+           "browser_download_url": "https://example.invalid/luthier-desktop-x86_64-linux.deb",
+           "size": 40{digest} }},
+        {{ "name": "luthier-desktop-x86_64-linux.rpm",
+           "browser_download_url": "https://example.invalid/luthier-desktop-x86_64-linux.rpm",
            "size": 50{digest} }}
       ] }}"#
     )
@@ -992,16 +992,13 @@ mod tests {
     };
 
     let deb = plan(&release, &current, Installation::Deb, &with_app).unwrap();
-    assert_eq!(
-      deb.asset.as_ref().unwrap().name,
-      "luthier-cli-x86_64-linux.deb"
-    );
+    assert_eq!(deb.asset.as_ref().unwrap().name, "luthier-x86_64-linux.deb");
     let also: Vec<&str> = deb.also.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(also, ["luthier-x86_64-linux.deb"]);
+    assert_eq!(also, ["luthier-desktop-x86_64-linux.deb"]);
 
     let rpm = plan(&release, &current, Installation::Rpm, &with_app).unwrap();
     let also: Vec<&str> = rpm.also.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(also, ["luthier-x86_64-linux.rpm"]);
+    assert_eq!(also, ["luthier-desktop-x86_64-linux.rpm"]);
 
     // Without the app, or for a standalone binary, nothing else moves.
     let alone = plan(&release, &current, Installation::Deb, &host(true, true)).unwrap();
@@ -1035,19 +1032,19 @@ mod tests {
         (
           cli.clone(),
           fsutil::hash_file(&cli).unwrap(),
-          "luthier-cli-x86_64-linux.deb".into(),
+          "luthier-x86_64-linux.deb".into(),
         ),
         (
           app.clone(),
           fsutil::hash_file(&app).unwrap(),
-          "luthier-x86_64-linux.deb".into(),
+          "luthier-desktop-x86_64-linux.deb".into(),
         ),
       ],
     )
     .unwrap();
     assert_eq!(
       std::fs::read_to_string(&listed).unwrap(),
-      "luthier-cli-x86_64-linux.deb\nluthier-x86_64-linux.deb\n"
+      "luthier-x86_64-linux.deb\nluthier-desktop-x86_64-linux.deb\n"
     );
 
     // One that fails its check stops the run before the manager is asked.
@@ -1058,12 +1055,12 @@ mod tests {
         (
           cli.clone(),
           fsutil::hash_file(&cli).unwrap(),
-          "luthier-cli-x86_64-linux.deb".into(),
+          "luthier-x86_64-linux.deb".into(),
         ),
         (
           app.clone(),
           fsutil::hash_file(&cli).unwrap(),
-          "luthier-x86_64-linux.deb".into(),
+          "luthier-desktop-x86_64-linux.deb".into(),
         ),
       ],
     )
@@ -1084,10 +1081,10 @@ mod tests {
 
     let deb = plan(&release, &current, Installation::Deb, &host(false, false)).unwrap();
     let name = deb.asset.as_ref().unwrap().name.clone();
-    assert_eq!(name, "luthier-cli-x86_64-linux.deb");
+    assert_eq!(name, "luthier-x86_64-linux.deb");
     assert_eq!(
       deb.package.unwrap().command_line(&name),
-      "sudo apt-get install -y luthier-cli-x86_64-linux.deb"
+      "sudo apt-get install -y luthier-x86_64-linux.deb"
     );
 
     let rpm = plan(&release, &current, Installation::Rpm, &host(true, true)).unwrap();
@@ -1135,7 +1132,7 @@ mod tests {
       &host(false, false),
     )
     .unwrap();
-    assert_eq!(plan.asset.unwrap().name, "luthier-cli-x86_64-linux.tar.gz");
+    assert_eq!(plan.asset.unwrap().name, "luthier-x86_64-linux.tar.gz");
     let paths: Vec<_> = plan.replaces.iter().map(|r| r.path.clone()).collect();
     assert_eq!(paths, [binary, man]);
     assert!(plan.package.is_none());
@@ -1236,11 +1233,7 @@ mod tests {
 
     install_package(
       &copying_manager(&out),
-      &[(
-        download.clone(),
-        sha256,
-        "luthier-cli-x86_64-linux.deb".into(),
-      )],
+      &[(download.clone(), sha256, "luthier-x86_64-linux.deb".into())],
     )
     .unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), b"package bytes");
@@ -1249,7 +1242,7 @@ mod tests {
     let given =
       PathBuf::from(std::fs::read_to_string(dir.path().join("installed.deb.from")).unwrap());
     assert_ne!(given, download);
-    assert_eq!(given.file_name().unwrap(), "luthier-cli-x86_64-linux.deb");
+    assert_eq!(given.file_name().unwrap(), "luthier-x86_64-linux.deb");
     assert!(!given.parent().unwrap().exists());
 
     // Changed after it was verified: the copy fails the second check and
@@ -1258,11 +1251,7 @@ mod tests {
     std::fs::remove_file(&out).unwrap();
     let err = install_package(
       &copying_manager(&out),
-      &[(
-        download.clone(),
-        sha256,
-        "luthier-cli-x86_64-linux.deb".into(),
-      )],
+      &[(download.clone(), sha256, "luthier-x86_64-linux.deb".into())],
     )
     .unwrap_err();
     assert!(
@@ -1291,8 +1280,12 @@ mod tests {
     let err = install_package(
       &copying_manager(&out),
       &[
-        (cli, cli_sha, "luthier-cli-x86_64-linux.deb".into()),
-        (app.clone(), app_sha, "luthier-x86_64-linux.deb".into()),
+        (cli, cli_sha, "luthier-x86_64-linux.deb".into()),
+        (
+          app.clone(),
+          app_sha,
+          "luthier-desktop-x86_64-linux.deb".into(),
+        ),
       ],
     )
     .unwrap_err();

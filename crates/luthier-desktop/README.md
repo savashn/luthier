@@ -1,4 +1,4 @@
-# luthier-gui (prototype)
+# luthier-desktop (prototype)
 
 A desktop front end for Luthier, written with [Slint](https://slint.dev). It
 searches and filters the package lists, lists what is installed, shows a
@@ -6,20 +6,20 @@ package's details and picture, and installs or removes packages in the plugin
 formats you tick, after showing what that does and asking.
 
 It is a separate binary and a separate package. Installing `luthier` never
-brings it in, and `cargo build` and `cargo test` without `-p luthier-gui`
+brings it in, and `cargo build` and `cargo test` without `-p luthier-desktop`
 skip it.
 
 ## Running
 
 ```console
-cargo run -p luthier-gui -- --root /tmp/luthier-test
+cargo run -p luthier-desktop -- --root /tmp/luthier-test
 ```
 
 `--root` and `--offline` mean what they mean for `luthier`. Without
 `--root` the window works on the real installation, as `luthier` does.
 
-Installed, it is the `luthier` package (the window is `luthier-gui`); `luthier-cli`
-is the command line alone. On NixOS, run it from the development shell: winit, softbuffer and the text
+Installed, it is the `luthier-desktop` package; `luthier` is the command line
+alone, which the app depends on. On NixOS, run it from the development shell: winit, softbuffer and the text
 layout open Wayland, X11, xkbcommon and fontconfig at run time, and the shell
 puts them on `LD_LIBRARY_PATH`. After `flake.nix` changes, renew the shell with
 `direnv exec . true` outside the sandbox.
@@ -70,7 +70,7 @@ Everything can be done from the keyboard; the mouse is optional.
 Letters are commands only in the list and the details. In the search field
 they are text, and only `Ctrl` shortcuts and function keys act.
 
-The keyboard map is tested headless (`cargo test -p luthier-gui`): the tests
+The keyboard map is tested headless (`cargo test -p luthier-desktop`): the tests
 press keys and check where the keyboard ends up, with no display.
 
 ## How it is built
@@ -115,7 +115,7 @@ choice at all: the package keeps getting whatever it offers.
   window: stopping between two packages is safe, in the middle of one is not
   yet defined.
 - `export`, `import`, `pin` and `verify` are the command line's.
-- Building a session is repeated from `luthier-cli`; it belongs in
+- Building a session is repeated from the `luthier` crate; it belongs in
   `luthier_core::api`.
 - Packaging: no .deb, .rpm or Flatpak yet. A Flatpak must share the host's
   Luthier data directories, or it would manage the same plugin directories

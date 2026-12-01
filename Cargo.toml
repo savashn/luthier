@@ -3,17 +3,17 @@ resolver = "3"
 members = [
     "crates/luthier-manifest",
     "crates/luthier-core",
-    "crates/luthier-cli",
+    "crates/luthier",
     "crates/luthier-registry-tool",
-    "crates/luthier-gui",
+    "crates/luthier-desktop",
 ]
 # The GUI is a member so it shares the lock file, but not a default one: a
 # plain `cargo build` or `cargo test --workspace` builds the CLI and nothing
-# that needs a display. Build it with `-p luthier-gui`.
+# that needs a display. Build it with `-p luthier-desktop`.
 default-members = [
     "crates/luthier-manifest",
     "crates/luthier-core",
-    "crates/luthier-cli",
+    "crates/luthier",
     "crates/luthier-registry-tool",
 ]
 

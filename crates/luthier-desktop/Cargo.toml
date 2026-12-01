@@ -1,5 +1,5 @@
 [package]
-name = "luthier-gui"
+name = "luthier-desktop"
 description = "Prototype desktop front end for Luthier, on luthier-core's api"
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [[bin]]
-name = "luthier-gui"
+name = "luthier-desktop"
 path = "src/main.rs"
 
 [dependencies]

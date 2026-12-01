@@ -1,4 +1,4 @@
-//! `luthier-gui`: a prototype desktop front end.
+//! `luthier-desktop`: a prototype desktop front end.
 //!
 //! Read-only for now: search, the installed list and a package's details.
 //! It calls `luthier_core::api` exactly as the CLI does and decides nothing
@@ -27,7 +27,7 @@ slint::include_modules!();
 
 #[derive(Parser)]
 #[command(
-  name = "luthier-gui",
+  name = "luthier-desktop",
   version,
   about = "Luthier's desktop front end (prototype)"
 )]
