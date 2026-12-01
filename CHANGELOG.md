@@ -22,7 +22,9 @@ about.
   the flake's `luthier-desktop`, and `desktop.enable` in the Home Manager
   module. The command line keeps its names, `luthier` and
   `luthier-<arch>-linux.{tar.gz,deb,rpm}`, so 0.8 and earlier can still
-  `upgrade --self`. The flake's default is the command line.
+  `upgrade --self`. The flake's default is the command line. An earlier,
+  unreleased draft of 0.9 on `main` named these `luthier-cli`, `luthier-gui`
+  and the module's `gui`; they were renamed without an alias.
 - The Home Manager module takes `pin = true` or `false` per package to pin or
   unpin it, and `"default"` and `"all"` to put a location or the format
   preference back.
