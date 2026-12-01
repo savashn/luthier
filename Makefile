@@ -20,6 +20,9 @@ fmt:
 nix-build:
 	nix build .#luthier-cli -L
 
+nix-build-gui:
+	nix build .#luthier -L
+
 # The newest versions Cargo.toml's ranges and the MSRV allow.
 update:
 	cargo update
