@@ -16,7 +16,7 @@ rather than decorative:
 
 - **`luthier-manifest`** has no async runtime and no HTTP stack, because the registry
   validator runs in CI on every pull request and should not need one.
-- **`luthier-core`** holds every decision about packages. the `luthier` crate contains none, so
+- **`luthier-core`** holds every decision about packages. The `luthier` crate contains none, so
   a GUI can reuse it unchanged.
 - **`luthier-registry-tool`** is separate so a build that only validates
   manifests stays small (70 crates rather than 164, which `ci.yml` asserts).

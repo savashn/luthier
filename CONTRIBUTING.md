@@ -56,6 +56,7 @@ crates/
   luthier-core/           registry, resolver, downloader, installer, state
   luthier/                the `luthier` binary — arguments and rendering only
   luthier-registry-tool/  the `luthier-registry` validator and authoring helpers
+  luthier-desktop/        the desktop app (Slint, GPL-3.0); not a default member
 extras/              Luthier's own manifests (extras), MIT-licensed data
 schemas/             generated JSON Schema, committed
 nix/                 the flake's package and Home Manager module
