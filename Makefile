@@ -28,9 +28,10 @@ update:
 	cargo update
 
 # Raise the ranges across major versions too, then lock them. Review the
-# diff: zip and sevenz-rust2 change behaviour between majors.
+# diff: zip and sevenz-rust2 change behaviour between majors. fontique is
+# left out: it has to stay the version Slint uses (see luthier-gui/Cargo.toml).
 upgrade:
-	cargo upgrade --incompatible
+	cargo upgrade --incompatible --exclude fontique
 	cargo update
 
 # The flake inputs (nixpkgs and the others) in flake.lock.
