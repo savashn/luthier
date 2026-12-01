@@ -123,9 +123,15 @@ impl Front {
 /// asked: a burst of keys is one request, not one per key.
 const SETTLE: Duration = Duration::from_millis(150);
 
+/// The window's application id on Wayland and X11, which a desktop shell
+/// matches against the menu entry's file name to give the window its icon and
+/// group it under the entry. Unset, the window belongs to no entry.
+const APP_ID: &str = "io.github.savashn.Luthier";
+
 fn main() -> Result<(), slint::PlatformError> {
   let args = Args::parse();
   let ui = AppWindow::new()?;
+  slint::set_xdg_app_id(APP_ID)?;
   let (lists, list_receiver) = channel::<Request>();
   let (details, detail_receiver) = channel::<Request>();
   let (jobs, job_receiver) = channel::<Request>();
@@ -978,6 +984,48 @@ mod tests {
     send(ui, text);
     ui.window()
       .dispatch_event(WindowEvent::KeyReleased { text: control });
+  }
+
+  /// What the shell reads to tie the window to its menu entry.
+  fn menu_entry() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../packaging")
+      .join(format!("{APP_ID}.desktop"));
+    std::fs::read_to_string(&path)
+      .unwrap_or_else(|error| panic!("no menu entry named after the window id, {path:?}: {error}"))
+  }
+
+  #[test]
+  fn the_menu_entry_is_the_file_named_after_the_window_id() {
+    assert!(menu_entry().starts_with("[Desktop Entry]"));
+  }
+
+  #[test]
+  fn the_menu_entry_names_the_window_id_as_its_window_class() {
+    assert!(
+      menu_entry()
+        .lines()
+        .any(|line| line == format!("StartupWMClass={APP_ID}"))
+    );
+  }
+
+  #[test]
+  fn the_menu_entry_starts_this_binary() {
+    let exec = format!("Exec={}", env!("CARGO_BIN_NAME"));
+    assert!(menu_entry().lines().any(|line| line == exec));
+  }
+
+  #[test]
+  fn the_menu_entry_has_an_icon_of_that_name_in_the_package() {
+    assert!(
+      menu_entry()
+        .lines()
+        .any(|line| line == format!("Icon={APP_ID}"))
+    );
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../packaging")
+      .join(format!("{APP_ID}.svg"));
+    assert!(icon.is_file(), "{icon:?} is not there");
   }
 
   #[test]
