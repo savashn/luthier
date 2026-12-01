@@ -40,9 +40,10 @@ CI also checks the MSRV with Rust 1.93 (`cargo check --all-targets`). A
 dependency update that raises it fails there; `cargo update` already picks
 the newest version that allows 1.93.
 
-The Nix daemon is often stopped on this machine; `nix` then fails with
-"cannot connect to socket" and the user has to start it
-(`sudo systemctl start nix-daemon`).
+`nix` does not work in Claude Code's sandbox, because the sandbox forbids
+creating Unix sockets, which the Nix daemon needs ("cannot create Unix domain
+socket: Operation not permitted"). The daemon itself is running; the user runs
+`nix` commands (`make nix-build`, `make flake-update`) outside the sandbox.
 
 Manual run against extras, which lives in this repository under `extras/`:
 
