@@ -1000,9 +1000,53 @@ mod tests {
     let also: Vec<&str> = rpm.also.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(also, ["luthier-desktop-x86_64-linux.rpm"]);
 
-    // Without the app, or for a standalone binary, nothing else moves.
+    // Without the app, nothing else moves.
     let alone = plan(&release, &current, Installation::Deb, &host(true, true)).unwrap();
     assert!(alone.also.is_empty());
+  }
+
+  #[test]
+  fn a_standalone_binary_leaves_an_installed_desktop_app_alone() {
+    let prefix = tempfile::tempdir().unwrap();
+    let binary = prefix.path().join("bin/luthier");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"old").unwrap();
+    let with_app = Host {
+      desktop_app: true,
+      ..host(false, false)
+    };
+
+    let plan = plan(
+      &release("v0.9.0"),
+      &v("0.8.0"),
+      Installation::Standalone { binary },
+      &with_app,
+    )
+    .unwrap();
+    assert_eq!(plan.asset.unwrap().name, "luthier-x86_64-linux.tar.gz");
+    assert!(plan.also.is_empty());
+  }
+
+  #[test]
+  fn a_release_without_the_desktop_app_is_refused_when_the_app_is_installed() {
+    let mut release = release("v0.9.0");
+    release
+      .assets
+      .retain(|asset| !asset.name.starts_with("luthier-desktop-"));
+    let with_app = Host {
+      desktop_app: true,
+      ..host(true, true)
+    };
+
+    let err = plan(&release, &v("0.8.0"), Installation::Deb, &with_app).unwrap_err();
+    assert!(
+      matches!(
+        err,
+        Error::SelfUpdate(SelfUpdateError::NoAsset { ref name, .. })
+          if name == "luthier-desktop-x86_64-linux.deb"
+      ),
+      "{err}"
+    );
   }
 
   #[test]
