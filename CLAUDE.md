@@ -15,12 +15,13 @@ make build                                 # cargo build --workspace
 make test                                  # cargo test --workspace
 make lint                                  # cargo clippy, as above
 make fmt                                   # cargo fmt --all
-make nix-build                             # nix build .#luthier-cli -L
+make nix-build                             # nix build .#luthier -L
+make nix-build-desktop                     # nix build .#luthier-desktop -L
 make update                                # cargo update: newest versions the ranges and the MSRV allow
 make upgrade                               # cargo upgrade --incompatible, then cargo update (cargo-edit)
 make flake-update                          # nix flake update (flake.lock)
-nix build .#luthier-cli -L                 # the flake; runs the suite in the sandbox
-nix build .#luthier -L                     # the desktop app, with the command line
+nix build .#luthier -L                     # the command line; runs the suite in the sandbox
+nix build .#luthier-desktop -L             # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
 ```
 
@@ -48,7 +49,7 @@ socket: Operation not permitted"). The daemon itself is running; the user runs
 Manual run against extras, which lives in this repository under `extras/`:
 
 ```console
-cargo run -p luthier-cli -- --root /tmp/luthier-test --registry-path extras \
+cargo run -p luthier -- --root /tmp/luthier-test --registry-path extras \
   --yes install lsp-plugins
 ```
 
@@ -61,14 +62,14 @@ real `~/.clap` and `~/.vst3`.
 |---|---|---|
 | `luthier-manifest` | schema types, parse, validate, SPDX, path/hash newtypes, manifest discovery | async, HTTP, *installation* policy |
 | `luthier-core` | registry, resolver, download, archive, install, state, scan, `api::{Session, Storage}` | anything CLI-shaped |
-| `luthier-cli` | `luthier` binary: clap args, rendering | **any business logic** |
-| `luthier-registry-tool` | `luthier-registry` binary: validator + authoring helpers | dependency on `luthier-cli` |
-| `luthier-gui` | `luthier-gui` binary (prototype, Slint, GPL-3.0): window, keyboard map, a worker thread calling `api::Session` | business logic; dependency on `luthier-cli`; being a default member |
+| `luthier` | `luthier` binary: clap args, rendering | **any business logic** |
+| `luthier-registry-tool` | `luthier-registry` binary: validator + authoring helpers | dependency on `luthier` |
+| `luthier-desktop` | `luthier-desktop` binary (prototype, Slint, GPL-3.0): window, keyboard map, a worker thread calling `api::Session` | business logic; dependency on `luthier`; being a default member |
 
 `docs/ARCHITECTURE.md` §"What each crate holds" lists every module and what it
 carries; this table is only the boundary rules.
 
-`luthier-cli` holding no decisions is a hard rule — a GUI is planned and will call
+The `luthier` crate holding no decisions is a hard rule — a GUI is planned and will call
 `api::Session` unchanged. If the CLI needs to decide something, add it to
 `luthier-core::api`.
 
@@ -605,7 +606,7 @@ the crate map keeps that out of `luthier-manifest`.
   see what each test feeds the extractor. Every case asserts both the refusal
   and that nothing was written outside the extraction dir. Extend it whenever
   extraction changes.
-- `crates/luthier-cli/tests/end_to_end.rs` drives the real binary through the §61
+- `crates/luthier/tests/end_to_end.rs` drives the real binary through the §61
   lifecycle.
 
 ## Status
@@ -664,12 +665,12 @@ the workspace version through `packaging/version.sh` (the Nix package reads
 `luthier upgrade --self` (`selfupdate.rs`) reads the latest release from
 GitHub's API and checks each download against the SHA-256 GitHub publishes for
 the asset. Every release already out reads the next one that way, so the asset
-names `luthier-cli-<arch>-linux.{tar.gz,deb,rpm}` and `luthier-<arch>-linux.{deb,rpm}`
+names `luthier-<arch>-linux.{tar.gz,deb,rpm}` and `luthier-desktop-<arch>-linux.{deb,rpm}`
 and the tarball's layout (one top directory holding `luthier`, `luthier.1` and
 `completions/`) are a contract with past releases: change them and those can
-no longer update. 0.9 broke it once, on purpose, renaming the command line's
-package from `luthier` to `luthier-cli` so `luthier` could be the desktop app;
-0.8 and earlier cannot update past it. A packaged command line is updated
+no longer update. The command line was `luthier-<arch>-linux.*` in 0.5 to 0.8,
+and stays so, with the desktop app as `luthier-desktop`, so that those
+update to the next release. A packaged command line is updated
 together with the desktop app when its package is installed too, in one run of
 the package manager (`SelfUpdatePlan::also`): the app depends on exactly the
 same version, and updating one alone would have apt remove the other. So is `luthier --version` printing exactly `luthier <version>`, which the

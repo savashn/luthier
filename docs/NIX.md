@@ -98,9 +98,9 @@ Every option sits under `programs.luthier`.
 | Option | Default | What it does |
 |---|---|---|
 | `enable` | `false` | Install Luthier and apply the declaration when it changes. |
-| `package` | the command line, built from the flake | The `luthier-cli` package the declaration is applied with. |
-| `gui.enable` | `false` | Install the desktop app too, listed in the menu as Luthier. |
-| `gui.package` | the desktop app, built from the flake | The `luthier` package `gui.enable` installs. |
+| `package` | the command line, built from the flake | The `luthier` package the declaration is applied with. |
+| `desktop.enable` | `false` | Install the desktop app too, listed in the menu as Luthier. |
+| `desktop.package` | the desktop app, built from the flake | The `luthier-desktop` package `desktop.enable` installs. |
 | `packages` | `[ ]` | Packages to install, each with its version, formats and pin. |
 | `prune` | `false` | Remove installed packages the declaration does not list. |
 | `update` | `true` | Ask for the package list before applying. |
@@ -147,13 +147,13 @@ it from the declaration instead.
 A setting left at `null` is not touched, so one made by hand or in the app
 stays; the declaration decides only what it names.
 
-### `gui`
+### `desktop`
 
 ```nix
-programs.luthier.gui.enable = true;
+programs.luthier.desktop.enable = true;
 ```
 
-Installs `luthier-gui`, the desktop app, with a menu entry called Luthier.
+Installs `luthier-desktop`, the desktop app, with a menu entry called Luthier.
 It carries the command line too, so it is installed in place of `package`
 rather than beside it, and `luthier` stays on your `PATH`. Off, only the
 command line is installed. The window draws no title bar of its own: on niri,

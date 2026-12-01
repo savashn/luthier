@@ -84,7 +84,7 @@ the stated GNU philosophy and the overwhelmingly copyleft Linux audio
 ecosystem), the data stays maximally reusable (MIT, matching homebrew-core,
 nixpkgs and winget-pkgs).
 
-Lesser rather than plain GPL because of what this codebase is for. `luthier-cli`
+Lesser rather than plain GPL because of what this codebase is for. The `luthier` crate
 holds no decisions precisely so that something else can call
 `luthier_core::api` — a GUI first, and a DAW's own integration after that. Under
 the GPL that caller would have to be GPL too; under the LGPL it can carry its
@@ -342,16 +342,18 @@ people who install through their distribution's own tools.
 **Done when:** at least the AUR package exists and is referenced from the
 README.
 
-**Package names — decided in 0.9.** `luthier` is the desktop app and
-`luthier-cli` the command line alone, as `handbrake` and `handbrake-cli`, or
-`qbittorrent` and `qbittorrent-nox`: the people this is for install an
-application, and a machine with no desktop asks for the suffix. The app
-depends on `luthier-cli` at exactly its version, and the command is
-`luthier` either way. The same names everywhere: the .deb and .rpm, the
-flake, the AUR. The app is never a tarball, since it links glibc and the
-display libraries a package names; the install script stays the command
-line's. Before 0.9 `luthier` was the command line; 0.8 and earlier cannot
-update themselves past the rename.
+**Package names — decided in 0.9.** `luthier` is the command line and
+`luthier-desktop` the desktop app, as `git` and `git-gui`, or `docker` and
+`docker-desktop`: Luthier is a package manager first, and what a package
+manager installs by default is its command line, as apt, dnf and Homebrew do;
+the app is a package of its own that a user asks for. The app depends on
+`luthier` at exactly its version, and the command is `luthier` either way. The
+same names everywhere: the .deb and .rpm, the flake, the AUR. The app is
+never a tarball, since it links glibc and the display libraries a package
+names; the install script stays the command line's. The command line keeps
+the names it has had since 0.5, so 0.8 and earlier update themselves to
+the next release. An earlier draft of 0.9 named the app `luthier` and the
+command line `luthier-cli`; it was never released.
 
 ### 3.2 Third-party sources — withdrawn
 
@@ -545,7 +547,7 @@ kind of destination a manifest is forbidden from naming.
 
 **Not a DAW.** No audio engine, no plugin host, no MIDI. A GUI is possible
 later and would call `luthier_core::api::Session` unchanged, which is why
-`luthier-cli` holds no decisions.
+the `luthier` crate holds no decisions.
 
 **Two sources, and users cannot add a third.** Luthier reads the Open Audio
 Stack registry and extras, its own list, which corrects it, and nothing else. A

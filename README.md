@@ -76,32 +76,38 @@ refuses such a system; the packages and the tarball do not know to.
 
 ### Two packages
 
-Every release has two: `luthier`, the desktop app, which brings the command
-line with it, and `luthier-cli`, the command line alone, for a machine with no
-desktop or a user who wants none. Either way the command is `luthier`; the
-window is `luthier-gui`, listed in the menu as Luthier. The install script and
-the tarball are the command line alone.
+Every release has two: `luthier`, the command line, and `luthier-desktop`, the
+desktop app, listed in the menu as Luthier. The app depends on `luthier` at
+exactly its version, so installing it brings the command line with it; the
+command is `luthier` either way. The install script and the tarball are the
+command line alone.
 
 ### Debian and Ubuntu
+
+The command line:
+
+```console
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.deb
+sudo apt install ./luthier-$(uname -m)-linux.deb
+```
 
 The desktop app, which needs the command line's package beside it:
 
 ```console
-curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-cli-$(uname -m)-linux.deb
 curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.deb
-sudo apt install ./luthier-cli-$(uname -m)-linux.deb ./luthier-$(uname -m)-linux.deb
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-desktop-$(uname -m)-linux.deb
+sudo apt install ./luthier-$(uname -m)-linux.deb ./luthier-desktop-$(uname -m)-linux.deb
 ```
 
-The command line alone is the first of the two. `sudo apt remove luthier`
-removes the desktop app and keeps the command line; `sudo apt remove
-luthier-cli` removes both.
+`sudo apt remove luthier-desktop` removes the desktop app and keeps the command
+line; `sudo apt remove luthier` removes both.
 
 ### Fedora and openSUSE
 
 ```console
 sudo dnf install \
-  https://github.com/savashn/luthier/releases/latest/download/luthier-cli-$(uname -m)-linux.rpm \
-  https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.rpm
+  https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.rpm \
+  https://github.com/savashn/luthier/releases/latest/download/luthier-desktop-$(uname -m)-linux.rpm
 ```
 
 Leave out the second line for the command line alone.
@@ -111,13 +117,13 @@ signed with a key, so zypper has to be told to accept that; what proves where
 it came from is the [attestation](#checking-a-download):
 
 ```console
-curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-cli-$(uname -m)-linux.rpm
 curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-$(uname -m)-linux.rpm
-sudo zypper install --allow-unsigned-rpm ./luthier-cli-$(uname -m)-linux.rpm ./luthier-$(uname -m)-linux.rpm
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-desktop-$(uname -m)-linux.rpm
+sudo zypper install --allow-unsigned-rpm ./luthier-$(uname -m)-linux.rpm ./luthier-desktop-$(uname -m)-linux.rpm
 ```
 
-`sudo dnf remove luthier` or `sudo zypper remove luthier` removes the desktop
-app; `luthier-cli` in its place removes both.
+`sudo dnf remove luthier-desktop` or `sudo zypper remove luthier-desktop`
+removes the desktop app; `luthier` in its place removes both.
 
 ### Install script
 
@@ -188,6 +194,9 @@ profile:
 nix run github:savashn/luthier -- search reverb
 nix profile install github:savashn/luthier
 ```
+
+That is the command line. The desktop app is `luthier-desktop`, which carries the
+command line too: `nix profile install github:savashn/luthier#luthier-desktop`.
 
 The flake also has an overlay for a NixOS configuration, and a Home Manager
 module, `programs.luthier`, that declares your plugins and sample libraries

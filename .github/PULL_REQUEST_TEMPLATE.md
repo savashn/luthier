@@ -29,7 +29,7 @@ of those need anything from you unless they fail.
 - **A destination on disk** — every path comes from an injected `Layout`.
   Code that reads `$HOME` or calls `dirs::home_dir()` deep in the call graph
   is the bug, and it is what keeps the test suite hermetic.
-- **The CLI** — `luthier-cli` holds no business logic. A decision it makes
+- **The CLI** — the `luthier` crate holds no business logic. A decision it makes
   for itself belongs in `luthier_core::api`, where the planned GUI can reach
   it.
 

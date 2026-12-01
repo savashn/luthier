@@ -3,7 +3,7 @@
 ## Shape
 
 ```
-      luthier-cli (luthier)        luthier-registry-tool (luthier-registry)
+        luthier (binary)           luthier-registry-tool (luthier-registry)
               │                              │
               ▼                              ▼
         luthier-core  ─────────────────►  luthier-manifest
@@ -16,7 +16,7 @@ rather than decorative:
 
 - **`luthier-manifest`** has no async runtime and no HTTP stack, because the registry
   validator runs in CI on every pull request and should not need one.
-- **`luthier-core`** holds every decision about packages. `luthier-cli` contains none, so
+- **`luthier-core`** holds every decision about packages. the `luthier` crate contains none, so
   a GUI can reuse it unchanged.
 - **`luthier-registry-tool`** is separate so a build that only validates
   manifests stays small (70 crates rather than 164, which `ci.yml` asserts).
@@ -82,7 +82,7 @@ call; the rest is one pipeline, from a request to a recorded install.
 | `config` | The fixed source list (`default_registries`) and `RegistrySource` |
 | `error`, `fsutil` | The error model with exit codes and hints; the filesystem primitives the state store and installer share |
 
-### `luthier-cli` — the `luthier` binary
+### `luthier` — the command line
 
 `args` is the clap surface, `main` dispatches and prompts, `render` turns
 results into a table or JSON, `progress` draws the download bar. No decisions:

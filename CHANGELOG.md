@@ -17,15 +17,15 @@ about.
 
 ### Changed
 
-- **The packages are renamed.** `luthier-cli` is the command line alone, and
-  `luthier` is now the desktop app, which depends on `luthier-cli` at the same
-  version. Release files follow: `luthier-cli-<arch>-linux.{tar.gz,deb,rpm}`
-  and `luthier-<arch>-linux.{deb,rpm}`. 0.8 and earlier look for the old names
-  and cannot `upgrade --self` past this release; install it once by hand. The
-  .deb and .rpm of `luthier-cli` replace the old `luthier` package. The flake
-  has `luthier-cli` and `luthier` (the default), and the Home Manager module
-  `gui.enable`, `pin = true` or `false` per package to pin or unpin it, and
-  `"default"` and `"all"` to put a location or the format preference back.
+- **The desktop app is a package of its own**, `luthier-desktop`, which depends
+  on `luthier` at the same version: `luthier-desktop-<arch>-linux.{deb,rpm}`,
+  the flake's `luthier-desktop`, and `desktop.enable` in the Home Manager
+  module. The command line keeps its names, `luthier` and
+  `luthier-<arch>-linux.{tar.gz,deb,rpm}`, so 0.8 and earlier can still
+  `upgrade --self`. The flake's default is the command line.
+- The Home Manager module takes `pin = true` or `false` per package to pin or
+  unpin it, and `"default"` and `"all"` to put a location or the format
+  preference back.
 - A packaged `luthier upgrade --self` updates the desktop app in the same run
   when it is installed.
 
