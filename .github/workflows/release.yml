@@ -158,10 +158,10 @@ jobs:
           tag="${{ inputs.tag || github.ref_name }}"
           echo "version=${tag#v}" >> "$GITHUB_ENV"
           arches=
-          for t in luthier-*-linux.tar.gz; do
-            [ -e "$t" ] || continue
-            t=${t#luthier-}
-            arches="$arches ${t%-linux.tar.gz}"
+          # Named, not globbed: luthier-*-linux.tar.gz would also match a
+          # luthier-desktop tarball and read "desktop-x86_64" as an arch.
+          for arch in x86_64 aarch64; do
+            if [ -e "luthier-$arch-linux.tar.gz" ]; then arches="$arches $arch"; fi
           done
           [ -n "$arches" ] || { echo "::error::no tarball arrived from the builds"; exit 1; }
           echo "ARCHES=$arches" >> "$GITHUB_ENV"
