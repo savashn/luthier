@@ -1,4 +1,4 @@
-.PHONY: build test lint fmt nix-build update upgrade flake-update
+.PHONY: build test lint fmt nix-build nix-build-desktop update upgrade flake-update
 
 # Every crate in the workspace, the desktop app included.
 build:
@@ -18,10 +18,10 @@ fmt:
 # The command line through the flake, which also runs the suite in the
 # Nix sandbox.
 nix-build:
-	nix build .#luthier-cli -L
-
-nix-build-gui:
 	nix build .#luthier -L
+
+nix-build-desktop:
+	nix build .#luthier-desktop -L
 
 # The newest versions Cargo.toml's ranges and the MSRV allow.
 update:
@@ -29,7 +29,7 @@ update:
 
 # Raise the ranges across major versions too, then lock them. Review the
 # diff: zip and sevenz-rust2 change behaviour between majors. fontique is
-# left out: it has to stay the version Slint uses (see luthier-gui/Cargo.toml).
+# left out: it has to stay the version Slint uses (see luthier-desktop/Cargo.toml).
 upgrade:
 	cargo upgrade --incompatible --exclude fontique
 	cargo update

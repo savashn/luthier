@@ -16,17 +16,17 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      # As the .deb and .rpm are named: `luthier-cli` the command line alone,
-      # `luthier` the desktop app with the command line beside it.
+      # As the .deb and .rpm are named: `luthier` the command line alone,
+      # `luthier-desktop` the desktop app with the command line beside it.
       packages = forAllSystems (pkgs: rec {
-        luthier-cli = pkgs.callPackage ./nix/package.nix { };
-        luthier = pkgs.callPackage ./nix/gui.nix { inherit luthier-cli; };
+        luthier = pkgs.callPackage ./nix/package.nix { };
+        luthier-desktop = pkgs.callPackage ./nix/desktop.nix { inherit luthier; };
         default = luthier;
       });
 
       overlays.default = final: _prev: {
-        luthier-cli = final.callPackage ./nix/package.nix { };
-        luthier = final.callPackage ./nix/gui.nix { };
+        luthier = final.callPackage ./nix/package.nix { };
+        luthier-desktop = final.callPackage ./nix/desktop.nix { };
       };
 
       # `programs.luthier`: the plugins and sample libraries a user wants,
@@ -44,10 +44,10 @@
       # vendored copy.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.luthier-cli ];
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.luthier ];
           env = {
             AWS_LC_SYS_USE_SYSTEM = "1";
-            # `cargo run -p luthier-gui`: winit, softbuffer and Slint's text
+            # `cargo run -p luthier-desktop`: winit, softbuffer and Slint's text
             # layout open these at run time rather than linking them, and
             # NixOS has no /usr/lib to find them in.
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
@@ -76,8 +76,8 @@
       });
 
       checks = forAllSystems (pkgs: {
-        luthier-cli = self.packages.${pkgs.stdenv.hostPlatform.system}.luthier-cli;
         luthier = self.packages.${pkgs.stdenv.hostPlatform.system}.luthier;
+        luthier-desktop = self.packages.${pkgs.stdenv.hostPlatform.system}.luthier-desktop;
       });
 
       # nixfmt-tree, not bare nixfmt: `nix fmt` passes no paths, and nixfmt

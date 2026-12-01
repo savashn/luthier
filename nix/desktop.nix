@@ -1,5 +1,5 @@
-# luthier: the desktop app, with the command line beside it, as the .deb and
-# .rpm of the same name. The window is built from the luthier-gui crate and
+# luthier-desktop: the desktop app, with the command line beside it, as the
+# .deb and .rpm of the same name. The window is built from the luthier-desktop crate and
 # wrapped so it finds the display libraries winit, softbuffer and fontconfig
 # open at run time, which NixOS keeps out of any default search path.
 {
@@ -17,13 +17,13 @@
   libxi,
   libxrandr,
   libxcb,
-  luthier-cli,
+  luthier,
 }:
 
 let
   workspace = (lib.importTOML ../Cargo.toml).workspace.package;
   window = rustPlatform.buildRustPackage {
-    pname = "luthier-gui";
+    pname = "luthier-desktop";
     inherit (workspace) version;
 
     src = lib.fileset.toSource {
@@ -51,17 +51,17 @@ let
 
     cargoBuildFlags = [
       "--package"
-      "luthier-gui"
+      "luthier-desktop"
     ];
     # Headless: the keyboard map against Slint's testing backend, and the
     # worker against extras, offline.
     cargoTestFlags = [
       "--package"
-      "luthier-gui"
+      "luthier-desktop"
     ];
 
     postInstall = ''
-      wrapProgram $out/bin/luthier-gui \
+      wrapProgram $out/bin/luthier-desktop \
         --prefix LD_LIBRARY_PATH : ${
           lib.makeLibraryPath [
             wayland
@@ -82,11 +82,11 @@ let
   };
 in
 symlinkJoin {
-  name = "luthier-${workspace.version}";
+  name = "luthier-desktop-${workspace.version}";
   inherit (workspace) version;
   paths = [
     window
-    luthier-cli
+    luthier
   ];
 
   meta = {
@@ -98,7 +98,7 @@ symlinkJoin {
       gpl3Plus
       lgpl21Plus
     ];
-    mainProgram = "luthier-gui";
+    mainProgram = "luthier-desktop";
     platforms = [
       "x86_64-linux"
       "aarch64-linux"
