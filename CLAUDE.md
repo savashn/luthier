@@ -11,6 +11,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
 cargo deny check                           # advisories, licences, sources (deny.toml)
+make build                                 # cargo build --workspace
+make test                                  # cargo test --workspace
+make lint                                  # cargo clippy, as above
+make fmt                                   # cargo fmt --all
+make nix-build                             # nix build .#luthier-cli -L
+make update                                # cargo update: newest versions the ranges and the MSRV allow
+make upgrade                               # cargo upgrade --incompatible, then cargo update (cargo-edit)
+make flake-update                          # nix flake update (flake.lock)
 nix build .#luthier-cli -L                 # the flake; runs the suite in the sandbox
 nix build .#luthier -L                     # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
@@ -18,7 +26,7 @@ nix fmt                                    # after editing flake.nix or nix/
 
 The development machine is NixOS with no Rust toolchain installed. The
 flake's `devShells.default` has it, with clippy, rustfmt, rust-analyzer,
-cargo-deny, pkg-config and nixpkgs' AWS-LC; `.envrc` loads it through
+cargo-deny, cargo-edit, pkg-config and nixpkgs' AWS-LC; `.envrc` loads it through
 direnv on `cd`, otherwise prefix a command with `direnv exec .` or run it
 inside `nix develop`.
 
@@ -32,9 +40,10 @@ CI also checks the MSRV with Rust 1.93 (`cargo check --all-targets`). A
 dependency update that raises it fails there; `cargo update` already picks
 the newest version that allows 1.93.
 
-The Nix daemon is often stopped on this machine; `nix` then fails with
-"cannot connect to socket" and the user has to start it
-(`sudo systemctl start nix-daemon`).
+`nix` does not work in Claude Code's sandbox, because the sandbox forbids
+creating Unix sockets, which the Nix daemon needs ("cannot create Unix domain
+socket: Operation not permitted"). The daemon itself is running; the user runs
+`nix` commands (`make nix-build`, `make flake-update`) outside the sandbox.
 
 Manual run against extras, which lives in this repository under `extras/`:
 

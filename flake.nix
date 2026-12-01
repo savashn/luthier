@@ -69,6 +69,7 @@
             rustfmt
             rust-analyzer
             cargo-deny
+            cargo-edit
             nixfmt
           ];
         };

@@ -22,7 +22,11 @@ tokio.workspace = true
 clap.workspace = true
 # Not used directly: turns on `fontconfig-dlopen` for the copy Slint's text
 # layout pulls in, so fontconfig is loaded at run time, as every desktop has
-# it, rather than needed at build time.
+# it, rather than needed at build time. It must be the version Slint itself
+# uses (`cargo tree --workspace -i fontique` shows one copy): features only
+# unify within a version, so a newer one turns the feature on for a copy
+# nothing uses and the build needs fontconfig.pc again. Move it with Slint;
+# `make upgrade` leaves it alone.
 fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"] }
 
 [build-dependencies]
