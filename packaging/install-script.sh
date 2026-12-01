@@ -5,7 +5,7 @@
 #     packaging/install-script.sh <version> <arch>...
 #
 # Fills in the version and, for each architecture named (x86_64, aarch64), the
-# SHA-256 of its luthier-cli-<arch>-linux.tar.gz, which must be there. One not
+# SHA-256 of its luthier-<arch>-linux.tar.gz, which must be there. One not
 # named keeps its placeholder, and the script then refuses to install on it:
 # the release names both, CI only the one it built.
 set -eu
@@ -39,7 +39,7 @@ for arch in "$@"; do
     echo "packaging/install.sh has no sha256_$arch line, so it cannot pick a $arch build" >&2
     exit 1
   }
-  tarball="luthier-cli-$arch-linux.tar.gz"
+  tarball="luthier-$arch-linux.tar.gz"
   [ -f "$tarball" ] || {
     echo "$tarball is not here; run packaging/package.sh for $arch first" >&2
     exit 1

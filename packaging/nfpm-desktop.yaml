@@ -1,13 +1,13 @@
-# The .deb and .rpm of `luthier`, the desktop app, that a release attaches
-# for each architecture beside luthier-cli's. It holds the window and its
-# menu entry; the command line comes from luthier-cli, at exactly the same
+# The .deb and .rpm of `luthier-desktop`, the desktop app, that a release
+# attaches for each architecture beside luthier's. It holds the window and its
+# menu entry; the command line comes from luthier, at exactly the same
 # version, so the two never read the state of a different release.
 #
 # Unlike the command line, the window is built against glibc and opens the
 # display libraries at run time (winit, softbuffer, fontconfig), which no
 # packager can see in the binary; they are listed here by hand. Wayland or
 # X11 is enough, so X11's are only recommended.
-name: luthier
+name: luthier-desktop
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${VERSION}
@@ -25,7 +25,7 @@ license: GPL-3.0-or-later
 overrides:
   deb:
     depends:
-      - luthier-cli (= ${VERSION})
+      - luthier (= ${VERSION})
       - libfontconfig1
       - libxkbcommon0
       - libwayland-client0
@@ -37,7 +37,7 @@ overrides:
       - libxkbcommon-x11-0
   rpm:
     depends:
-      - luthier-cli = ${VERSION}
+      - luthier = ${VERSION}
       - fontconfig
       - libxkbcommon
       - libwayland-client
@@ -49,8 +49,8 @@ overrides:
       - libxkbcommon-x11
 
 contents:
-  - src: stage-gui/luthier-gui
-    dst: /usr/bin/luthier-gui
+  - src: stage-desktop/luthier-desktop
+    dst: /usr/bin/luthier-desktop
     file_info:
       mode: 0755
   - src: packaging/io.github.savashn.Luthier.desktop
@@ -58,13 +58,13 @@ contents:
   - src: packaging/io.github.savashn.Luthier.svg
     dst: /usr/share/icons/hicolor/scalable/apps/io.github.savashn.Luthier.svg
 
-  - src: stage-gui/LICENSE
-    dst: /usr/share/doc/luthier/copyright
+  - src: stage-desktop/LICENSE
+    dst: /usr/share/doc/luthier-desktop/copyright
     packager: deb
-  - src: stage-gui/LICENSE
-    dst: /usr/share/licenses/luthier/LICENSE
+  - src: stage-desktop/LICENSE
+    dst: /usr/share/licenses/luthier-desktop/LICENSE
     type: license
     packager: rpm
-  - dst: /usr/share/licenses/luthier
+  - dst: /usr/share/licenses/luthier-desktop
     type: dir
     packager: rpm

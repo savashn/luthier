@@ -2,13 +2,14 @@
 # Makes one architecture's release files from a built binary, run from the
 # repository root:
 #
-#     packaging/package.sh <binary> <version> <target> [<gui-binary>]
+#     packaging/package.sh <binary> <version> <target> [<desktop-binary>]
 #
 # <target> is the binary's Rust target triple. Its first part, x86_64 or
-# aarch64, names the files: luthier-cli-<arch>-linux.tar.gz, .deb and .rpm, the
-# command line alone, and with <gui-binary> also luthier-<arch>-linux.deb and
-# .rpm, the desktop app, which depends on the first; in the repository root, where .gitignore keeps them out of commits. The release
-# workflow runs it on each architecture's static musl build; CI runs it on
+# aarch64, names the files: luthier-<arch>-linux.tar.gz, .deb and .rpm, the
+# command line alone, and with <desktop-binary> also
+# luthier-desktop-<arch>-linux.deb and .rpm, the desktop app, which depends on
+# the first; in the repository root, where .gitignore keeps them out of
+# commits. The release workflow runs it on each architecture's static musl build; CI runs it on
 # every change, on a debug build, so a broken nfpm.yaml shows up there rather
 # than on a tag. packaging/install-script.sh then writes the install script
 # over the tarballs.
@@ -17,7 +18,7 @@ set -eu
 binary=$1
 version=$2
 target=$3
-gui=${4:-}
+desktop=${4:-}
 [ -f packaging/nfpm.yaml ] || {
   echo "run this from the repository root" >&2
   exit 1
@@ -31,8 +32,8 @@ aarch64) nfpm_arch=arm64 ;;
   exit 1
   ;;
 esac
-name="luthier-cli-$arch-linux"
-gui_name="luthier-$arch-linux"
+name="luthier-$arch-linux"
+desktop_name="luthier-desktop-$arch-linux"
 
 # nfpm's own release build, pinned by version and SHA-256 here alone, so CI
 # checks the packaging with the nfpm the release uses. An nfpm already on PATH
@@ -95,16 +96,16 @@ done
 sha256sum "$name.tar.gz" "$name.deb" "$name.rpm"
 
 # The desktop app: its binary and licence, and the menu entry and icon
-# nfpm-gui.yaml takes from packaging/. It installs no tarball: the window
+# nfpm-desktop.yaml takes from packaging/. It installs no tarball: the window
 # is built against glibc and needs the display libraries a package names.
-if [ -n "$gui" ]; then
-  rm -rf stage-gui
-  mkdir stage-gui
-  cp "$gui" stage-gui/luthier-gui
-  cp crates/luthier-gui/LICENSE stage-gui/LICENSE
+if [ -n "$desktop" ]; then
+  rm -rf stage-desktop
+  mkdir stage-desktop
+  cp "$desktop" stage-desktop/luthier-desktop
+  cp crates/luthier-desktop/LICENSE stage-desktop/LICENSE
   for packager in deb rpm; do
     VERSION="$version" NFPM_ARCH="$nfpm_arch" nfpm pkg \
-      --config packaging/nfpm-gui.yaml --packager "$packager" --target "$gui_name.$packager"
+      --config packaging/nfpm-desktop.yaml --packager "$packager" --target "$desktop_name.$packager"
   done
-  sha256sum "$gui_name.deb" "$gui_name.rpm"
+  sha256sum "$desktop_name.deb" "$desktop_name.rpm"
 fi

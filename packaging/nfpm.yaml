@@ -1,4 +1,4 @@
-# The .deb and .rpm of luthier-cli, the command line alone, that a release
+# The .deb and .rpm of luthier, the command line alone, that a release
 # attaches for each architecture, built by nfpm
 # from a copy of the directory the tarball is made of (`stage`), so a package
 # installs exactly the files the tarball carries, only where a distribution
@@ -7,7 +7,7 @@
 # packaging/package.sh sets VERSION and NFPM_ARCH (amd64 or arm64; nfpm calls
 # the latter aarch64 in the .rpm); nfpm expands variables in fields like these,
 # but not in `src` paths.
-name: luthier-cli
+name: luthier
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${VERSION}
@@ -20,19 +20,6 @@ description: |
   directory, from the Open Audio Stack registry.
 homepage: https://github.com/savashn/luthier
 license: LGPL-2.1-or-later
-
-# Up to 0.8 the command line was the package called `luthier`, which is now
-# the desktop app. Taking over its files, /usr/bin/luthier first, is declared
-# so the package manager replaces the old package instead of refusing.
-overrides:
-  deb:
-    replaces:
-      - luthier (<< ${VERSION})
-    conflicts:
-      - luthier (<< ${VERSION})
-  rpm:
-    replaces:
-      - luthier < ${VERSION}
 
 contents:
   - src: stage/luthier
@@ -58,25 +45,25 @@ contents:
   # Debian policy names the licence `copyright`; Fedora and openSUSE keep it
   # under licenses/.
   - src: stage/LICENSE
-    dst: /usr/share/doc/luthier-cli/copyright
+    dst: /usr/share/doc/luthier/copyright
     packager: deb
   - src: stage/LICENSE
-    dst: /usr/share/licenses/luthier-cli/LICENSE
+    dst: /usr/share/licenses/luthier/LICENSE
     type: license
     packager: rpm
   # Plain files, not `type: doc`: nfpm leaves doc-typed files out of a .deb.
   - src: stage/README.md
-    dst: /usr/share/doc/luthier-cli/README.md
+    dst: /usr/share/doc/luthier/README.md
   - src: stage/CHANGELOG.md
-    dst: /usr/share/doc/luthier-cli/CHANGELOG.md
+    dst: /usr/share/doc/luthier/CHANGELOG.md
   - src: stage/SECURITY.md
-    dst: /usr/share/doc/luthier-cli/SECURITY.md
+    dst: /usr/share/doc/luthier/SECURITY.md
 
   # An rpm owns only the directories it lists, so without these, removing it
   # would leave both behind, empty. dpkg removes empty ones on its own.
-  - dst: /usr/share/doc/luthier-cli
+  - dst: /usr/share/doc/luthier
     type: dir
     packager: rpm
-  - dst: /usr/share/licenses/luthier-cli
+  - dst: /usr/share/licenses/luthier
     type: dir
     packager: rpm

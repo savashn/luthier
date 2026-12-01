@@ -19,7 +19,7 @@ report.json
 # What packaging/package.sh writes in the repository root (the tarball is
 # covered above).
 /stage
-/stage-gui
+/stage-desktop
 /luthier-*/
 /luthier-*.deb
 /luthier-*.rpm

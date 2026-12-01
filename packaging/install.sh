@@ -71,7 +71,7 @@ install_luthier() {
   if [ "$(getconf LONG_BIT 2> /dev/null || echo 64)" = 32 ]; then
     die "this is a 32-bit system on a 64-bit kernel; Luthier's builds are 64-bit"
   fi
-  asset="luthier-cli-$arch-linux.tar.gz"
+  asset="luthier-$arch-linux.tar.gz"
 
   if command -v curl > /dev/null 2>&1; then
     fetch() { curl -fsSL "$1" -o "$2"; }
