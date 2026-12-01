@@ -42,8 +42,10 @@ $ luthier remove surge
 ## Install
 
 Luthier runs on Linux, on x86_64 and on 64-bit ARM (aarch64). Every way below
-installs the same statically linked binary; there is no runtime to install and
-no toolchain to build it with. The packages and the install script also put its
+installs the same statically linked command line; there is no runtime to install
+and no toolchain to build it with. The desktop app, `luthier-desktop`, is not
+static: it is built against glibc and needs the system's display libraries,
+which its .deb and .rpm depend on. The packages and the install script also put its
 man page and shell completions in place. The commands name the file with
 `$(uname -m)`, which is `x86_64` or `aarch64`, so they are the same on both;
 fish older than 3.4 wants `(uname -m)` instead. Pick the line for your system:

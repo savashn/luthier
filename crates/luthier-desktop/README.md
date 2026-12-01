@@ -117,7 +117,7 @@ choice at all: the package keeps getting whatever it offers.
 - `export`, `import`, `pin` and `verify` are the command line's.
 - Building a session is repeated from the `luthier` crate; it belongs in
   `luthier_core::api`.
-- Packaging: no .deb, .rpm or Flatpak yet. A Flatpak must share the host's
+- Packaging: no Flatpak yet. A Flatpak must share the host's
   Luthier data directories, or it would manage the same plugin directories
   with a state file of its own.
 - Following the desktop's light or dark preference has not been checked on
