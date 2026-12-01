@@ -17,8 +17,8 @@ make lint                                  # cargo clippy, as above
 make fmt                                   # cargo fmt --all
 make nix-build                             # nix build .#luthier -L
 make nix-build-desktop                     # nix build .#luthier-desktop -L
-make run ARGS="list"                      # nix run .#luthier, under ROOT (default /tmp/luthier-test)
-make run-desktop                           # nix run .#luthier-desktop, under ROOT
+make run ARGS="list"                      # nix run .#luthier, under LUTHIER_ROOT (default /tmp/luthier-test)
+make run-desktop                           # nix run .#luthier-desktop, under LUTHIER_ROOT
 make update                                # cargo update: newest versions the ranges and the MSRV allow
 make upgrade                               # cargo upgrade --incompatible, then cargo update (cargo-edit)
 make flake-update                          # nix flake update (flake.lock)

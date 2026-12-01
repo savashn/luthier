@@ -24,16 +24,18 @@ nix-build-desktop:
 	nix build .#luthier-desktop -L
 
 # Build the command line and run it, with ARGS after it: `make run ARGS="list"`.
-# It works under ROOT, never the real ~/.clap and ~/.vst3; override ROOT to
-# point it somewhere else.
-ROOT ?= /tmp/luthier-test
+# It works under LUTHIER_ROOT, never the real ~/.clap and ~/.vst3; override it
+# on the command line (`make run LUTHIER_ROOT=/some/dir`) to point it somewhere
+# else. An environment variable is not read, so a ROOT exported for something
+# else cannot send it to the real directories.
+override LUTHIER_ROOT := $(if $(filter command line,$(origin LUTHIER_ROOT)),$(LUTHIER_ROOT),/tmp/luthier-test)
 
 run:
-	nix run .#luthier -L -- --root $(ROOT) $(ARGS)
+	nix run .#luthier -L -- --root "$(LUTHIER_ROOT)" $(ARGS)
 
-# Build the desktop app and open it, under ROOT as above.
+# Build the desktop app and open it, under LUTHIER_ROOT as above.
 run-desktop:
-	nix run .#luthier-desktop -L -- --root $(ROOT)
+	nix run .#luthier-desktop -L -- --root "$(LUTHIER_ROOT)"
 
 # The newest versions Cargo.toml's ranges and the MSRV allow.
 update:
