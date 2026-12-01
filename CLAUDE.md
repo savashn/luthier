@@ -11,8 +11,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
 cargo deny check                           # advisories, licences, sources (deny.toml)
-cargo update                               # newest versions the ranges and the MSRV allow
-cargo upgrade --incompatible && cargo update   # also across major versions (cargo-edit)
+make build                                 # cargo build --workspace
+make test                                  # cargo test --workspace
+make lint                                  # cargo clippy, as above
+make fmt                                   # cargo fmt --all
+make nix-build                             # nix build .#luthier-cli -L
+make update                                # cargo update: newest versions the ranges and the MSRV allow
+make upgrade                               # cargo upgrade --incompatible, then cargo update (cargo-edit)
+make flake-update                          # nix flake update (flake.lock)
 nix build .#luthier-cli -L                 # the flake; runs the suite in the sandbox
 nix build .#luthier -L                     # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
