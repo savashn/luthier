@@ -11,6 +11,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
 cargo deny check                           # advisories, licences, sources (deny.toml)
+cargo update                               # newest versions the ranges and the MSRV allow
+cargo upgrade --incompatible && cargo update   # also across major versions (cargo-edit)
 nix build .#luthier-cli -L                 # the flake; runs the suite in the sandbox
 nix build .#luthier -L                     # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
@@ -18,7 +20,7 @@ nix fmt                                    # after editing flake.nix or nix/
 
 The development machine is NixOS with no Rust toolchain installed. The
 flake's `devShells.default` has it, with clippy, rustfmt, rust-analyzer,
-cargo-deny, pkg-config and nixpkgs' AWS-LC; `.envrc` loads it through
+cargo-deny, cargo-edit, pkg-config and nixpkgs' AWS-LC; `.envrc` loads it through
 direnv on `cd`, otherwise prefix a command with `direnv exec .` or run it
 inside `nix develop`.
 
