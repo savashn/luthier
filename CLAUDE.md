@@ -659,7 +659,13 @@ architecture builds and runs the suite on a runner of its own kind
 `packaging/install-script.sh` then fills the `packaging/install.sh` template
 in with the version and each tarball's SHA-256. CI runs both on every
 change, on both architectures. Adding a file to the tarball means adding it
-to `nfpm.yaml` and to the list `install.sh` installs too. The workflows read
+to `nfpm.yaml` and to the list `install.sh` installs too. The desktop app
+also ships as `luthier-desktop-<arch>-linux.AppImage`, built by
+`packaging/appimage.sh` from the same binary: AppImage's static type 2
+runtime (continuous only, so checked by its signature against
+`packaging/appimage-runtime-key.asc`, not by a pinned SHA-256) with a
+SquashFS of the AppDir from `mksquashfs`; no appimagetool, no bundled
+library. `upgrade --self` does not read it, so its name is no contract. The workflows read
 the workspace version through `packaging/version.sh` (the Nix package reads
 `Cargo.toml` itself), and nfpm is pinned by version and SHA-256 in
 `package.sh` alone.
@@ -696,7 +702,8 @@ list:
   `install-script.sh` call; `nix.yml`'s matrix, `systems` in `flake.nix` and
   `platforms` in `nix/package.nix`;
 - `packaging/`: the `case` in `package.sh` (nfpm's name for it, and an nfpm
-  build pinned for it as a build host), and the `sha256_<arch>` line and
+  build pinned for it as a build host), the `case` in `appimage.sh` (the
+  runtime must be published for it), and the `sha256_<arch>` line and
   `uname -m` case in `install.sh`.
 
 `luthier location` puts the cache, sample libraries or plugins in a directory

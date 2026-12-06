@@ -114,6 +114,23 @@ jobs:
           packaging/package.sh target/debug/luthier "$version" "$ARCH-unknown-linux-gnu" target/debug/luthier-desktop
           packaging/install-script.sh "$version" "$ARCH"
 
+      # From the same debug build. The runner has no FUSE to mount it, so it
+      # is unpacked by its own runtime, which also checks that the runtime is
+      # this architecture's and reads the image; the app inside then answers
+      # for itself, which needs no display.
+      - name: AppImage
+        run: |
+          sudo apt-get install --no-install-recommends -y squashfs-tools
+          packaging/appimage.sh target/debug/luthier-desktop "$ARCH-unknown-linux-gnu"
+          app="$PWD/luthier-desktop-$ARCH-linux.AppImage"
+          version=$(packaging/version.sh)
+          "$app" --appimage-extract-and-run --version | grep -qx "luthier-desktop $version"
+          cd "$(mktemp -d)"
+          "$app" --appimage-extract > /dev/null
+          test -x squashfs-root/AppRun
+          test -f squashfs-root/io.github.savashn.Luthier.desktop
+          test -f squashfs-root/io.github.savashn.Luthier.svg
+
       # The command line alone, then the desktop app with it, which brings
       # in the display libraries it names; removing the command line takes
       # the app too, since the app depends on it.

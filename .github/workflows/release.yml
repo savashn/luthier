@@ -6,7 +6,7 @@
 # x86_64 and aarch64, that runs on any Linux of that architecture, whatever its
 # glibc, three ways: a tarball, a .deb and an .rpm with the same files where a
 # distribution keeps them, and one install script that puts the right tarball
-# in ~/.local. No checksum file goes beside them: GitHub publishes every
+# in ~/.local. The desktop app comes as a .deb, an .rpm and an AppImage. No checksum file goes beside them: GitHub publishes every
 # asset's SHA-256 on the release itself, and the build provenance attestation
 # covers the rest.
 name: release
@@ -70,10 +70,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # squashfs-tools for the AppImage.
       - name: Install the musl toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y musl-tools
+          sudo apt-get install --no-install-recommends -y musl-tools squashfs-tools
 
       # A tag that disagrees with the version the binary reports would put
       # `luthier --version` and the release page at odds forever afterwards,
@@ -121,6 +122,11 @@ jobs:
       # tarball unpacks to.
       - name: Package
         run: packaging/package.sh "target/$TARGET/release/luthier" "$version" "$TARGET" target/release/luthier-desktop
+
+      # The desktop app for distributions without a .deb or .rpm, from the
+      # same binary, so it shares the packages' glibc floor.
+      - name: AppImage
+        run: packaging/appimage.sh target/release/luthier-desktop "$TARGET"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -213,6 +219,7 @@ jobs:
           for arch in $ARCHES; do
             files="$files luthier-$arch-linux.tar.gz luthier-$arch-linux.deb luthier-$arch-linux.rpm"
             files="$files luthier-desktop-$arch-linux.deb luthier-desktop-$arch-linux.rpm"
+            files="$files luthier-desktop-$arch-linux.AppImage"
           done
           for f in $files; do
             [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }

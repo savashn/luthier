@@ -56,6 +56,7 @@ fish older than 3.4 wants `(uname -m)` instead. Pick the line for your system:
 | Fedora, Fedora Jam, openSUSE | [the .rpm](#fedora-and-opensuse) |
 | NixOS, or Nix on any distribution | [the flake](#with-nix) |
 | Anything else, or without root | [the install script](#install-script), or [by hand](#by-hand) |
+| The desktop app anywhere, without root | [the AppImage](#appimage) |
 
 `luthier update` and `luthier outdated` say when a new Luthier is out, and
 `luthier upgrade --self` installs it the way this one came: a binary from the
@@ -82,7 +83,7 @@ Every release has two: `luthier`, the command line, and `luthier-desktop`, the
 desktop app, listed in the menu as Luthier. The app depends on `luthier` at
 exactly its version, so installing it brings the command line with it; the
 command is `luthier` either way. The install script and the tarball are the
-command line alone.
+command line alone; the [AppImage](#appimage) is the desktop app alone.
 
 ### Debian and Ubuntu
 
@@ -126,6 +127,22 @@ sudo zypper install --allow-unsigned-rpm ./luthier-$(uname -m)-linux.rpm ./luthi
 
 `sudo dnf remove luthier-desktop` or `sudo zypper remove luthier-desktop`
 removes the desktop app; `luthier` in its place removes both.
+
+### AppImage
+
+The desktop app as one file, for any distribution and without root:
+
+```console
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-desktop-$(uname -m)-linux.AppImage
+chmod +x luthier-desktop-$(uname -m)-linux.AppImage
+./luthier-desktop-$(uname -m)-linux.AppImage
+```
+
+It is the window alone, with no command line, and it does not update itself:
+download the new one. It bundles no libraries and opens the display ones the
+system has, which every desktop does; it needs glibc 2.35 or newer (Ubuntu
+22.04, Debian 12, Fedora 36). Without FUSE, run it with
+`--appimage-extract-and-run`.
 
 ### Install script
 
