@@ -124,9 +124,16 @@ jobs:
         run: packaging/package.sh "target/$TARGET/release/luthier" "$version" "$TARGET" target/release/luthier-desktop
 
       # The desktop app for distributions without a .deb or .rpm, from the
-      # same binary, so it shares the packages' glibc floor.
+      # same binary, so it shares the packages' glibc floor. The runtime is
+      # fetched now, not when CI last ran, so the AppImage is run before it
+      # is kept: unpacked by its runtime, as the runner has no FUSE.
       - name: AppImage
-        run: packaging/appimage.sh target/release/luthier-desktop "$TARGET"
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          packaging/appimage.sh target/release/luthier-desktop "$ARCH"
+          "./luthier-desktop-$ARCH-linux.AppImage" --appimage-extract-and-run --version |
+            grep -qx "luthier-desktop $version"
 
       - uses: actions/upload-artifact@v7
         with:

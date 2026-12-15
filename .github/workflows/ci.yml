@@ -120,8 +120,9 @@ jobs:
       # for itself, which needs no display.
       - name: AppImage
         run: |
+          sudo apt-get update
           sudo apt-get install --no-install-recommends -y squashfs-tools
-          packaging/appimage.sh target/debug/luthier-desktop "$ARCH-unknown-linux-gnu"
+          packaging/appimage.sh target/debug/luthier-desktop "$ARCH"
           app="$PWD/luthier-desktop-$ARCH-linux.AppImage"
           version=$(packaging/version.sh)
           "$app" --appimage-extract-and-run --version | grep -qx "luthier-desktop $version"
@@ -130,6 +131,8 @@ jobs:
           test -x squashfs-root/AppRun
           test -f squashfs-root/io.github.savashn.Luthier.desktop
           test -f squashfs-root/io.github.savashn.Luthier.svg
+          test -f squashfs-root/usr/share/doc/luthier-desktop/APPIMAGE-RUNTIME
+          test -f squashfs-root/usr/share/doc/luthier-desktop/LGPL-2.1
 
       # The command line alone, then the desktop app with it, which brings
       # in the display libraries it names; removing the command line takes

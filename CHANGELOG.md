@@ -30,12 +30,12 @@ about.
   preference back.
 - A packaged `luthier upgrade --self` updates the desktop app in the same run
   when it is installed.
-- **The desktop app as an AppImage**, `luthier-desktop-<arch>-linux.AppImage`,
-  for any distribution with glibc 2.35 or newer, without root. It is the
-  window alone and is not updated by `upgrade --self`.
 
 ### Added
 
+- **The desktop app as an AppImage**, `luthier-desktop-<arch>-linux.AppImage`,
+  for any distribution with glibc 2.35 or newer, without root. It is the
+  window alone and is not updated by `upgrade --self`.
 - `install --format` and `remove --format`, a question at a terminal when a
   package offers more than one format, `luthier formats` for a preference,
   and the choice kept per package, through upgrades and exports.

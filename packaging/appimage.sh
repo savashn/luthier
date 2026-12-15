@@ -2,11 +2,11 @@
 # Makes the desktop app's AppImage from a built binary, run from the
 # repository root:
 #
-#     packaging/appimage.sh <desktop-binary> <target>
+#     packaging/appimage.sh <desktop-binary> <arch>
 #
-# <target> is the binary's Rust target triple; its first part, x86_64 or
-# aarch64, names the file, luthier-desktop-<arch>-linux.AppImage, written in
-# the repository root, where .gitignore keeps it out of commits. The release
+# <arch>, x86_64 or aarch64, is the binary's architecture. It picks the
+# runtime and names the file, luthier-desktop-<arch>-linux.AppImage, written
+# in the repository root, where .gitignore keeps it out of commits. The release
 # workflow runs it beside package.sh; CI runs it on every change, on a debug
 # build, so a broken AppDir shows up there rather than on a tag.
 #
@@ -26,23 +26,28 @@
 set -eu
 
 binary=$1
-target=$2
+arch=$2
 [ -f packaging/io.github.savashn.Luthier.desktop ] || {
   echo "run this from the repository root" >&2
   exit 1
 }
-arch=${target%%-*}
+# The runtime's ELF machine, checked below: 62 is x86-64, 183 AArch64.
 case "$arch" in
-x86_64 | aarch64) ;;
+x86_64) elf_machine=62 ;;
+aarch64) elf_machine=183 ;;
 *)
   echo "no AppImage for $arch" >&2
   exit 1
   ;;
 esac
-command -v mksquashfs > /dev/null || {
-  echo "mksquashfs is missing; it is in squashfs-tools" >&2
-  exit 1
-}
+# Up front, so a missing gpgv reads as a missing tool and not as a runtime
+# whose signature failed.
+for tool in curl:curl gpg:gnupg gpgv:gpgv mksquashfs:squashfs-tools; do
+  command -v "${tool%%:*}" > /dev/null || {
+    echo "${tool%%:*} is missing; it is in ${tool#*:}" >&2
+    exit 1
+  }
+done
 name="luthier-desktop-$arch-linux.AppImage"
 app_id=io.github.savashn.Luthier
 
@@ -64,6 +69,17 @@ gpgv --keyring "$work/key.gpg" "$work/runtime.sig" "$work/runtime" 2> "$work/gpg
   echo "runtime-$arch is not signed by the AppImage runtime's key" >&2
   exit 1
 }
+# Every runtime upstream has published carries a good signature, those for the
+# other architecture and older builds alike, so the signature alone does not
+# say this is the one asked for. The architecture is checked here; which build
+# it is goes into the log, and the workflows run the AppImage before they keep
+# it.
+if [ "$(head -c 4 "$work/runtime" | od -An -c | tr -d ' ')" != '177ELF' ] ||
+  [ "$(od -An -tu2 -j18 -N2 "$work/runtime" | tr -d ' ')" != "$elf_machine" ]; then
+  echo "runtime-$arch is not an ELF executable for $arch" >&2
+  exit 1
+fi
+printf 'runtime: %s\n' "$(sha256sum "$work/runtime" | cut -d' ' -f1)"
 
 # The AppDir: the files the .deb puts under /usr, at the same paths, and at
 # its top the three an AppImage is read by: AppRun, which the runtime starts;
@@ -77,6 +93,11 @@ chmod 0755 "$appdir/usr/bin/luthier-desktop"
 cp "packaging/$app_id.desktop" "$appdir/usr/share/applications/"
 cp "packaging/$app_id.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/"
 cp crates/luthier-desktop/LICENSE "$appdir/usr/share/doc/luthier-desktop/LICENSE"
+# The runtime links libfuse (LGPL-2.1) and more statically, so the image
+# carries their notice and the LGPL-2.1's text, which is the repository's own
+# LICENSE. `--appimage-help` prints the same list.
+cp packaging/appimage-runtime-NOTICE "$appdir/usr/share/doc/luthier-desktop/APPIMAGE-RUNTIME"
+cp LICENSE "$appdir/usr/share/doc/luthier-desktop/LGPL-2.1"
 ln -s "usr/share/applications/$app_id.desktop" "$appdir/$app_id.desktop"
 ln -s "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$appdir/$app_id.svg"
 ln -s "$app_id.svg" "$appdir/.DirIcon"

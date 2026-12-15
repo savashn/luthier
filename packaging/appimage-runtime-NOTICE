@@ -1,0 +1,21 @@
+The AppImage this file is in starts with the AppImage type 2 runtime,
+https://github.com/AppImage/type2-runtime, which mounts the rest of the file
+and starts the desktop app. It is not part of Luthier. The runtime is one
+statically linked executable containing code from:
+
+  * the runtime itself, under the MIT licence:
+    https://github.com/AppImage/type2-runtime/blob/main/LICENSE
+  * musl libc, under the MIT licence:
+    https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
+  * libfuse, under the GNU Lesser General Public License 2.1, whose text is
+    LGPL-2.1 beside this file:
+    https://github.com/libfuse/libfuse
+  * squashfuse, under the BSD 2-clause licence:
+    https://github.com/vasi/squashfuse/blob/master/LICENSE
+  * zstd, under the BSD 3-clause licence:
+    https://github.com/facebook/zstd/blob/dev/LICENSE
+  * zlib, under the zlib licence:
+    https://zlib.net/zlib_license.html
+
+The source of each is at the address given. Running the AppImage with
+--appimage-help prints the runtime's own list.
