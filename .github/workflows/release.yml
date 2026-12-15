@@ -70,11 +70,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # squashfs-tools for the AppImage.
+      # squashfs-tools for the AppImage, and the libxkbcommon-x11 it
+      # carries for X11 desktops without one.
       - name: Install the musl toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y musl-tools squashfs-tools
+          sudo apt-get install --no-install-recommends -y musl-tools squashfs-tools libxkbcommon-x11-0
 
       # A tag that disagrees with the version the binary reports would put
       # `luthier --version` and the release page at odds forever afterwards,

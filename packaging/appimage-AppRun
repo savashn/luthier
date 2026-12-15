@@ -1,0 +1,38 @@
+#!/bin/sh
+# AppRun of the desktop app's AppImage: what the runtime starts, from the
+# mounted image, with APPDIR set to it.
+#
+# The window opens libxkbcommon-x11 at run time on X11, and an X11 desktop
+# can lack it (Wayland never asks for it), which made the app exit before
+# it showed anything. The image carries one, from the machine the release
+# is built on, in usr/lib/x11-fallback, used only where the system has
+# none: the system's copy is the one built for it. It goes with the
+# libxkbcommon from that same machine, never the system's, as the two share
+# the keymap's internal layout and a pair from different releases need not
+# agree. libxcb-xkb, which it needs, is there too; libxcb is on every X11
+# system.
+set -eu
+
+appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+
+# The dynamic loader's own list, where there is one. A 32-bit copy does not
+# count. Without ldconfig, the directories 64-bit distributions use.
+has_system_xkbcommon_x11() {
+  for ldconfig in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
+    if command -v "$ldconfig" > /dev/null 2>&1; then
+      "$ldconfig" -p 2> /dev/null |
+        grep -qE 'libxkbcommon-x11\.so\.0 \(libc6,(x86-64|AArch64)'
+      return
+    fi
+  done
+  for dir in /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/lib /lib64; do
+    [ -e "$dir/libxkbcommon-x11.so.0" ] && return 0
+  done
+  return 1
+}
+
+if ! has_system_xkbcommon_x11; then
+  LD_LIBRARY_PATH="$appdir/usr/lib/x11-fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LD_LIBRARY_PATH
+fi
+exec "$appdir/usr/bin/luthier-desktop" "$@"

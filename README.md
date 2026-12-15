@@ -139,9 +139,10 @@ chmod +x luthier-desktop-$(uname -m)-linux.AppImage
 ```
 
 It is the window alone, with no command line, and it does not update itself:
-download the new one. It bundles no libraries and opens the display ones the
-system has, which every desktop does; it needs glibc 2.35 or newer (Ubuntu
-22.04, Debian 12, Fedora 36). Without FUSE, run it with
+download the new one. It uses the display libraries the system has, which
+every desktop does; on an X11 desktop without `libxkbcommon-x11` it uses a
+copy of its own. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
+Fedora 36). Without FUSE, run it with
 `--appimage-extract-and-run`.
 
 ### Install script

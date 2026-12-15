@@ -17,12 +17,16 @@
 # needs. The app is the window alone. The command line is in the tarball,
 # the .deb and the .rpm, and an AppImage would put it nowhere on PATH.
 #
-# No library is bundled. The window opens Wayland or X11, xkbcommon and
-# fontconfig at run time (nfpm-desktop.yaml lists them), and every desktop
-# that can show it has them: they are what the display server and every
-# toolkit already need. It is built against glibc, so it runs where glibc is
-# at least as new as where it was built, which is why the release builds it
-# on Ubuntu 22.04.
+# The window opens Wayland or X11, xkbcommon and fontconfig at run time
+# (nfpm-desktop.yaml lists them), and nearly every desktop that can show it
+# has them: they are what the display server and every toolkit already
+# need. The exception is libxkbcommon-x11, which X11 needs and an X11
+# desktop can lack, so the image carries it, with the libxkbcommon and
+# libxcb-xkb it goes with, taken from this machine, which must have them
+# (Debian and Ubuntu: libxkbcommon-x11-0); appimage-AppRun uses them only
+# where the system has none, and says why. Nothing else is bundled. It is
+# built against glibc, so it runs where glibc is at least as new as where it
+# was built, which is why the release builds it on Ubuntu 22.04.
 set -eu
 
 binary=$1
@@ -33,16 +37,25 @@ arch=$2
 }
 # The runtime's ELF machine, checked below: 62 is x86-64, 183 AArch64.
 case "$arch" in
-x86_64) elf_machine=62 ;;
-aarch64) elf_machine=183 ;;
+# ldconfig's name for it: the libraries bundled must be this one's.
+x86_64)
+  elf_machine=62
+  ld_arch=x86-64
+  ;;
+aarch64)
+  elf_machine=183
+  ld_arch=AArch64
+  ;;
 *)
   echo "no AppImage for $arch" >&2
   exit 1
   ;;
 esac
+# ldconfig is in sbin, which a user's PATH may leave out.
+PATH="$PATH:/usr/sbin:/sbin"
 # Up front, so a missing gpgv reads as a missing tool and not as a runtime
 # whose signature failed.
-for tool in curl:curl gpg:gnupg gpgv:gpgv mksquashfs:squashfs-tools; do
+for tool in curl:curl gpg:gnupg gpgv:gpgv mksquashfs:squashfs-tools ldconfig:libc-bin; do
   command -v "${tool%%:*}" > /dev/null || {
     echo "${tool%%:*} is missing; it is in ${tool#*:}" >&2
     exit 1
@@ -74,11 +87,14 @@ gpgv --keyring "$work/key.gpg" "$work/runtime.sig" "$work/runtime" 2> "$work/gpg
 # say this is the one asked for. The architecture is checked here; which build
 # it is goes into the log, and the workflows run the AppImage before they keep
 # it.
-if [ "$(head -c 4 "$work/runtime" | od -An -c | tr -d ' ')" != '177ELF' ] ||
-  [ "$(od -An -tu2 -j18 -N2 "$work/runtime" | tr -d ' ')" != "$elf_machine" ]; then
+is_elf_for_arch() {
+  [ "$(head -c 4 "$1" | od -An -c | tr -d ' ')" = '177ELF' ] &&
+    [ "$(od -An -tu2 -j18 -N2 "$1" | tr -d ' ')" = "$elf_machine" ]
+}
+is_elf_for_arch "$work/runtime" || {
   echo "runtime-$arch is not an ELF executable for $arch" >&2
   exit 1
-fi
+}
 printf 'runtime: %s\n' "$(sha256sum "$work/runtime" | cut -d' ' -f1)"
 
 # The AppDir: the files the .deb puts under /usr, at the same paths, and at
@@ -95,14 +111,42 @@ cp "packaging/$app_id.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/"
 cp crates/luthier-desktop/LICENSE "$appdir/usr/share/doc/luthier-desktop/LICENSE"
 # The runtime links libfuse (LGPL-2.1) and more statically, so the image
 # carries their notice and the LGPL-2.1's text, which is the repository's own
-# LICENSE. `--appimage-help` prints the same list.
-cp packaging/appimage-runtime-NOTICE "$appdir/usr/share/doc/luthier-desktop/APPIMAGE-RUNTIME"
+# LICENSE. `--appimage-help` prints the runtime's list.
+cp packaging/appimage-NOTICE "$appdir/usr/share/doc/luthier-desktop/APPIMAGE-NOTICE"
 cp LICENSE "$appdir/usr/share/doc/luthier-desktop/LGPL-2.1"
+
+# The X11 fallback, by soname, resolved through this machine's loader as
+# the app would be, and copied as files rather than links. Each comes with
+# its distribution's copyright file where there is one, as the notice says.
+fallback="$appdir/usr/lib/x11-fallback"
+mkdir -p "$fallback" "$appdir/usr/share/doc/luthier-desktop/x11-fallback"
+for soname in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+  pattern=$(printf '%s' "$soname" | sed 's/\./\\./g')
+  path=$(ldconfig -p | sed -n "s|^[[:space:]]*$pattern (libc6,${ld_arch}[^)]*) => ||p" | head -n 1)
+  if [ -z "$path" ] || [ ! -f "$path" ]; then
+    echo "$soname for $arch is missing; on Debian and Ubuntu it is in libxkbcommon-x11-0" >&2
+    exit 1
+  fi
+  cp -L "$path" "$fallback/$soname"
+  is_elf_for_arch "$fallback/$soname" || {
+    echo "$path is not a library for $arch" >&2
+    exit 1
+  }
+  # By the file the link names: with /lib merged into /usr, dpkg knows the
+  # library by one spelling only.
+  if command -v dpkg > /dev/null && package=$(dpkg -S "$(readlink -f "$path")" 2> /dev/null); then
+    package=${package%%:*}
+    copyright="/usr/share/doc/$package/copyright"
+    if [ -f "$copyright" ]; then
+      cp "$copyright" "$appdir/usr/share/doc/luthier-desktop/x11-fallback/$package.copyright"
+    fi
+  fi
+done
 ln -s "usr/share/applications/$app_id.desktop" "$appdir/$app_id.desktop"
 ln -s "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$appdir/$app_id.svg"
 ln -s "$app_id.svg" "$appdir/.DirIcon"
-# A link, not a script: nothing needs setting up, since nothing is bundled.
-ln -s usr/bin/luthier-desktop "$appdir/AppRun"
+cp packaging/appimage-AppRun "$appdir/AppRun"
+chmod 0755 "$appdir/AppRun"
 
 # Readable by everyone, owned by root and dated at the epoch, so the image
 # depends on its files alone and not on the umask it was built under: a

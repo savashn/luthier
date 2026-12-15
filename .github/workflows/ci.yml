@@ -103,7 +103,7 @@ jobs:
       # Once: the scripts are the same on both architectures.
       - name: Shell scripts
         if: matrix.arch == 'x86_64'
-        run: shellcheck -s sh packaging/*.sh
+        run: shellcheck -s sh packaging/*.sh packaging/appimage-AppRun
 
       # Only this architecture's tarball is there, so only its SHA-256 goes
       # into the script.
@@ -121,7 +121,7 @@ jobs:
       - name: AppImage
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y squashfs-tools
+          sudo apt-get install --no-install-recommends -y squashfs-tools libxkbcommon-x11-0
           packaging/appimage.sh target/debug/luthier-desktop "$ARCH"
           app="$PWD/luthier-desktop-$ARCH-linux.AppImage"
           version=$(packaging/version.sh)
@@ -131,8 +131,26 @@ jobs:
           test -x squashfs-root/AppRun
           test -f squashfs-root/io.github.savashn.Luthier.desktop
           test -f squashfs-root/io.github.savashn.Luthier.svg
-          test -f squashfs-root/usr/share/doc/luthier-desktop/APPIMAGE-RUNTIME
+          test -f squashfs-root/usr/share/doc/luthier-desktop/APPIMAGE-NOTICE
           test -f squashfs-root/usr/share/doc/luthier-desktop/LGPL-2.1
+          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            test -f "squashfs-root/usr/lib/x11-fallback/$lib"
+          done
+
+      # The window, on an X server, in a fresh Ubuntu with the display
+      # libraries a desktop has: first with libxkbcommon-x11, which the app
+      # must take from the system, then without it, as on an X11 desktop
+      # that lacks it, where it must take the image's pair.
+      - name: The AppImage opens a window, with and without libxkbcommon-x11
+        run: |
+          docker run --rm -v "$PWD:/w:ro" -w /w -e ARCH ubuntu:24.04 sh -ec '
+            apt-get update -qq
+            apt-get install -qq -y --no-install-recommends xvfb xauth \
+              libx11-6 libxcursor1 libxi6 libxrandr2 libfontconfig1 fonts-dejavu-core \
+              libxkbcommon-x11-0 > /dev/null
+            packaging/appimage-smoke.sh "luthier-desktop-$ARCH-linux.AppImage" system
+            dpkg --remove --force-depends libxkbcommon-x11-0 > /dev/null
+            packaging/appimage-smoke.sh "luthier-desktop-$ARCH-linux.AppImage" fallback'
 
       # The command line alone, then the desktop app with it, which brings
       # in the display libraries it names; removing the command line takes

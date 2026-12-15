@@ -1,6 +1,8 @@
-The AppImage this file is in starts with the AppImage type 2 runtime,
+Two things in the AppImage this file is in are not part of Luthier.
+
+It starts with the AppImage type 2 runtime,
 https://github.com/AppImage/type2-runtime, which mounts the rest of the file
-and starts the desktop app. It is not part of Luthier. The runtime is one
+and starts the desktop app. The runtime is one
 statically linked executable containing code from:
 
   * the runtime itself, under the MIT licence:
@@ -19,3 +21,14 @@ statically linked executable containing code from:
 
 The source of each is at the address given. Running the AppImage with
 --appimage-help prints the runtime's own list.
+
+It also carries three libraries, in usr/lib/x11-fallback, which the app
+uses only on an X11 desktop that has no libxkbcommon-x11 of its own. They
+are copied from the Debian or Ubuntu system the AppImage was built on, and
+each package's copyright file, with the licences that cover it, is in
+x11-fallback beside this file:
+
+  * libxkbcommon and libxkbcommon-x11, under MIT and X11-style licences:
+    https://github.com/xkbcommon/libxkbcommon/blob/master/LICENSE
+  * libxcb-xkb, part of libxcb, under the X11 licence:
+    https://gitlab.freedesktop.org/xorg/lib/libxcb/-/blob/master/COPYING
