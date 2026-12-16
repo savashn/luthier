@@ -27,7 +27,7 @@ clap.workspace = true
 # unify within a version, so a newer one turns the feature on for a copy
 # nothing uses and the build needs fontconfig.pc again. Move it with Slint;
 # `make upgrade` leaves it alone.
-fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"] }
+fontique = { version = "0.13.0", default-features = false, features = ["fontconfig-dlopen"] }
 
 [build-dependencies]
 slint-build.workspace = true
