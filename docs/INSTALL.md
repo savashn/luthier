@@ -7,6 +7,7 @@ are the same on both; fish older than 3.4 wants `(uname -m)` instead.
 - [Two packages](#two-packages)
 - [Debian and Ubuntu](#debian-and-ubuntu)
 - [Fedora and openSUSE](#fedora-and-opensuse)
+- [AppImage](#appimage)
 - [Install script](#install-script)
 - [By hand](#by-hand)
 - [From source](#from-source)
@@ -21,7 +22,7 @@ Every release has two: `luthier`, the command line, and `luthier-desktop`, the
 desktop app, listed in the menu as Luthier. The app depends on `luthier` at
 exactly its version, so installing it brings the command line with it; the
 command is `luthier` either way. The install script and the tarball are the
-command line alone.
+command line alone; the [AppImage](#appimage) is the desktop app alone.
 
 The command line is one statically linked binary: there is no runtime to
 install and no toolchain to build it with. The desktop app is not static: it
@@ -71,6 +72,22 @@ sudo zypper install --allow-unsigned-rpm ./luthier-$(uname -m)-linux.rpm ./luthi
 
 `sudo dnf remove luthier-desktop` or `sudo zypper remove luthier-desktop`
 removes the desktop app; `luthier` in its place removes both.
+
+## AppImage
+
+The desktop app as one file, for any distribution and without root:
+
+```console
+curl -fLO https://github.com/savashn/luthier/releases/latest/download/luthier-desktop-$(uname -m)-linux.AppImage
+chmod +x luthier-desktop-$(uname -m)-linux.AppImage
+./luthier-desktop-$(uname -m)-linux.AppImage
+```
+
+It is the window alone, with no command line, and it does not update itself:
+download the new one. It uses the display libraries the system has, which
+every desktop does; on an X11 desktop without `libxkbcommon-x11` it uses a
+copy of its own. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
+Fedora 36). Without FUSE, run it with `--appimage-extract-and-run`.
 
 ## Install script
 
@@ -147,7 +164,8 @@ Compare `sha256sum` of the file with the SHA-256 GitHub shows beside it on the
 [release page](https://github.com/savashn/luthier/releases/latest). With the
 [GitHub CLI](https://cli.github.com), one command checks both that and that the
 file was built by this repository's release workflow, from which commit; it
-works for the tarball, the .deb, the .rpm and the install script alike:
+works for the tarball, the .deb, the .rpm, the AppImage and the install
+script alike:
 
 ```console
 gh attestation verify luthier-$(uname -m)-linux.tar.gz -R savashn/luthier

@@ -39,7 +39,7 @@ On x86_64 or aarch64 Linux:
 | Debian, Ubuntu, Mint | `luthier-$(uname -m)-linux.deb` | and `luthier-desktop-$(uname -m)-linux.deb` |
 | Fedora, openSUSE | `luthier-$(uname -m)-linux.rpm` | and `luthier-desktop-$(uname -m)-linux.rpm` |
 | NixOS, or Nix anywhere | `github:savashn/luthier` | `github:savashn/luthier#luthier-desktop` |
-| Anything else, without root | the install script, below | — |
+| Anything else, without root | the install script, below | `luthier-desktop-$(uname -m)-linux.AppImage`, alone |
 
 On Debian or Ubuntu, for example:
 

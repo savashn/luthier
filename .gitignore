@@ -16,13 +16,14 @@ report.json
 # nix-direnv caches the dev shell here.
 /.direnv
 
-# What packaging/package.sh writes in the repository root (the tarball is
+# What packaging/package.sh and appimage.sh write in the repository root (the tarball is
 # covered above).
 /stage
 /stage-desktop
 /luthier-*/
 /luthier-*.deb
 /luthier-*.rpm
+/luthier-*.AppImage
 /install.sh
 /install.sh.*
 
