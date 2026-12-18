@@ -14,6 +14,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// On-disk revision of the state document.
 pub const STATE_VERSION: u32 = 1;
@@ -269,11 +270,28 @@ pub struct StateLock {
   _lock: fsutil::Lock,
 }
 
+/// How long [`StateLock::acquire`] waits for a lock that looks taken before
+/// reporting [`StateError::Locked`].
+///
+/// A lock is released when the last copy of its file descriptor closes. A
+/// thread that forks to start a process holds a copy in the child until the
+/// child execs, so a lock this process just dropped can look taken for a few
+/// milliseconds. A holder that is really there keeps it for much longer.
+const LOCK_GRACE: Duration = Duration::from_millis(500);
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
 impl StateLock {
   pub fn acquire(layout: &Layout) -> Result<Self> {
-    match fsutil::Lock::try_acquire(&layout.lock_file())? {
-      Some(lock) => Ok(Self { _lock: lock }),
-      None => Err(Error::State(StateError::Locked)),
+    let path = layout.lock_file();
+    let deadline = Instant::now() + LOCK_GRACE;
+    loop {
+      if let Some(lock) = fsutil::Lock::try_acquire(&path)? {
+        return Ok(Self { _lock: lock });
+      }
+      if Instant::now() >= deadline {
+        return Err(Error::State(StateError::Locked));
+      }
+      std::thread::sleep(LOCK_POLL);
     }
   }
 }
@@ -446,6 +464,32 @@ mod tests {
       Err(other) => panic!("expected a lock conflict, got {other}"),
       Ok(_) => panic!("a second guard must not be able to take the lock"),
     }
+  }
+
+  #[test]
+  fn a_lock_held_only_for_a_moment_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::rooted_at(dir.path());
+    // Another holder, as a forked child is until it execs
+    let holder = fsutil::Lock::acquire(&layout.lock_file()).unwrap();
+    let release = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(100));
+      drop(holder);
+    });
+    let acquired = StateGuard::acquire(&layout);
+    release.join().unwrap();
+    assert!(acquired.is_ok(), "the lock was free after 100 ms");
+  }
+
+  #[test]
+  fn a_lock_held_for_good_is_reported_after_the_grace_period() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::rooted_at(dir.path());
+    let _holder = fsutil::Lock::acquire(&layout.lock_file()).unwrap();
+    let started = Instant::now();
+    let result = StateLock::acquire(&layout);
+    assert!(matches!(result, Err(Error::State(StateError::Locked))));
+    assert!(started.elapsed() >= LOCK_GRACE);
   }
 
   #[test]

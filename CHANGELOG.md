@@ -51,6 +51,10 @@ about.
 
 - Replacing a package deletes the files its old record had and the new one
   does not; an upgrade that renamed a file used to leave the old one behind.
+- A state lock this process had just released could look taken for a few
+  milliseconds while another thread started a process, and the next command in
+  the library failed with "locked". The lock is now waited for up to half a
+  second before it is reported as held.
 
 ## [0.8.0] — 2026-11-27
 
