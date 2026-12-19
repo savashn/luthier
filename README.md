@@ -1,4 +1,4 @@
-# Luthier
+# <img src="assets/wordmark.svg" alt="Luthier" width="320">
 
 A DAW-agnostic package manager for Linux audio software, with a command line
 and a desktop app. Provides CLAP, VST3 and LV2 plugins and sample libraries.

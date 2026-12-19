@@ -28,6 +28,9 @@ about.
 - The Home Manager module takes `pin = true` or `false` per package to pin or
   unpin it, and `"default"` and `"all"` to put a location or the format
   preference back.
+- The desktop app's icon is the new logo, a guitar neck bent into an L
+  (`assets/logo.svg`); the README opens with a wordmark that uses it as its L
+  (`assets/wordmark.svg`).
 - A packaged `luthier upgrade --self` updates the desktop app in the same run
   when it is installed.
 
