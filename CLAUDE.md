@@ -191,6 +191,14 @@ the crate map keeps that out of `luthier-manifest`.
   look *inside* it either — the binary in there sits beside the
   `resources/presets/*.milk` it loads, and installing the two apart is worse
   than installing neither. This is what retired the `dpf-plugins` shadow.
+- **The static binary is not built on 22.04.** Ubuntu 22.04's musl-tools
+  (1.2.2) cannot link a static PIE, which is how Rust links a musl binary:
+  musl-gcc learned `-static-pie` in 1.2.4, and before that links `Scrt1.o`,
+  so the binary passes `file` and `ldd` and crashes on its first
+  instruction. The first v0.9.0 tag shipped nothing for it. The desktop
+  app needs 22.04 for its glibc floor, so release.yml builds the two in
+  separate jobs, and ci.yml's `musl` job builds and runs the static binary
+  as `cli` does, since nothing else in CI builds against musl.
 - **MSRV is 1.93**, set by `sevenz-rust2` 0.21+. It was 1.89 before, because
   `File::try_lock` is used instead of an `fs4` dep.
 - **A download ceiling is per artifact, not global.** `Downloader::ceiling`
@@ -654,9 +662,10 @@ static binary as a tarball and a `.deb` and an `.rpm` of the same files
 (`packaging/nfpm.yaml`); and one `install.sh` that installs the right tarball
 into `~/.local` — extras is inside the binaries — all with build provenance attested
 through Sigstore (`gh attestation verify`). Nothing is signed by hand. Each
-architecture builds and runs the suite on a runner of its own kind
-(`ubuntu-22.04-arm` for aarch64, for the glibc floor the desktop app
-keeps), and `packaging/package.sh` packages it;
+architecture builds and runs the suite on a runner of its own kind, in two
+jobs: `cli` builds the static binary on Ubuntu 24.04 and runs it, and
+`package` builds the desktop app on 22.04 (`ubuntu-22.04-arm` for aarch64),
+for the glibc floor it keeps, and `packaging/package.sh` packages both;
 `packaging/install-script.sh` then fills the `packaging/install.sh` template
 in with the version and each tarball's SHA-256. CI runs both on every
 change, on both architectures. Adding a file to the tarball means adding it
@@ -701,10 +710,11 @@ list:
 - the code: `Arch` and `Target::host()` in `luthier-manifest`, the ELF
   machine and VST3 directory in `install/formats.rs`, and the multiarch
   library directory in `layout.rs`, whose fallbacks are x86_64's;
-- `release.yml`: the `build` matrix and its musl `CC_<triple>` and
+- `release.yml`: the `cli` and `package` matrices and the musl `CC_<triple>` and
   `CARGO_TARGET_<TRIPLE>_LINKER` variables (`publish` reads the
   architectures from the tarballs that arrive);
-- `ci.yml`: the `test`, `package` and `install-script` matrices and the
+- `ci.yml`: the `test`, `package`, `musl` and `install-script` matrices, the
+  `musl` job's `CC_<triple>` and linker variables, and the
   `install-script.sh` call; `nix.yml`'s matrix, `systems` in `flake.nix` and
   `platforms` in `nix/package.nix`;
 - `packaging/`: the `case` in `package.sh` (nfpm's name for it, and an nfpm

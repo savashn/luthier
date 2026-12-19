@@ -39,24 +39,25 @@ env:
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
 
 jobs:
-  # Each architecture on a runner of its own kind, so its suite runs and its
-  # binary generates the man page and completions natively, without emulation.
-  # Both on Ubuntu 22.04, so the two builds use the same musl-tools and glibc;
-  # ci.yml's packaging job builds on the same pair, so move all four together.
-  # `publish` takes the architectures from what this matrix delivered, so they
-  # are listed here alone.
-  build:
-    name: Build (${{ matrix.arch }})
+  # The command line, static against musl, on a runner of each architecture's
+  # own kind, so its suite runs and its binary generates the man page and
+  # completions natively, without emulation. On Ubuntu 24.04, not the 22.04
+  # the desktop app needs: a static binary runs whatever the builder's glibc,
+  # and 22.04's musl-tools (1.2.2) cannot link one. Rust links a musl binary
+  # as a static PIE, and musl-gcc learned -static-pie only in 1.2.4; before
+  # that it links Scrt1.o, which waits for a dynamic loader to relocate it,
+  # and the binary crashes on its first instruction (the first v0.9.0 tag).
+  # Both on the same release, so the two builds use the same musl-tools;
+  # ci.yml's musl job builds on the same pair, so move them together.
+  cli:
+    name: Command line (${{ matrix.arch }})
     strategy:
       matrix:
         include:
-          # 22.04, not newer: the command line is static, but the desktop
-          # app links glibc, and runs only where glibc is at least as new as
-          # where it was built. 22.04's reaches back to Debian 12.
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - arch: aarch64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.arch }}-unknown-linux-musl
@@ -76,12 +77,10 @@ jobs:
         with:
           key: ${{ matrix.runner }}
 
-      # squashfs-tools for the AppImage, and the libxkbcommon-x11 it
-      # carries for X11 desktops without one.
       - name: Install the musl toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y musl-tools squashfs-tools libxkbcommon-x11-0
+          sudo apt-get install --no-install-recommends -y musl-tools
 
       # A tag that disagrees with the version the binary reports would put
       # `luthier --version` and the release page at odds forever afterwards,
@@ -105,10 +104,6 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target "$TARGET" -p luthier
 
-      # Against this runner's glibc, for the reason the matrix gives.
-      - name: Build the desktop app
-        run: cargo build --release --locked -p luthier-desktop
-
       # The whole point of the musl build. A binary that quietly picked up a
       # dynamic libc would run here and fail on the machines this release
       # exists for.
@@ -121,6 +116,74 @@ jobs:
             ldd "$binary" >&2
             exit 1
           fi
+
+      # Looking at the file is not running it: a static PIE linked without
+      # its self-relocating start file passes the check above and crashes
+      # here, before anything else in this release depends on it.
+      - name: The binary runs
+        run: |
+          "target/$TARGET/release/luthier" --version | grep -qx "luthier $version"
+
+      # An artifact keeps no file modes; `package` restores the executable bit.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.arch }}
+          path: target/${{ env.TARGET }}/release/luthier
+          if-no-files-found: error
+
+  # The desktop app, and the packages of both, for each architecture. On
+  # Ubuntu 22.04, not newer: the desktop app links glibc, and runs only where
+  # glibc is at least as new as where it was built. 22.04's, 2.35, reaches
+  # back to Debian 12, which docs/INSTALL.md promises. ci.yml's packaging
+  # job builds on the same pair, so move them together. `publish` takes the
+  # architectures from what this matrix delivered, so they are listed here
+  # and in `cli` alone.
+  package:
+    name: Package (${{ matrix.arch }})
+    needs: cli
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.runner }}
+
+      # squashfs-tools for the AppImage, and the libxkbcommon-x11 it
+      # carries for X11 desktops without one.
+      - name: Install the AppImage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y squashfs-tools libxkbcommon-x11-0
+
+      # `cli` has checked the tag against it.
+      - name: Version
+        run: echo "version=$(packaging/version.sh)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-${{ matrix.arch }}
+          path: target/${{ env.TARGET }}/release
+
+      - name: Restore the command line's executable bit
+        run: chmod +x "target/$TARGET/release/luthier"
+
+      # Against this runner's glibc, for the reason the matrix gives.
+      - name: Build the desktop app
+        run: cargo build --release --locked -p luthier-desktop
 
       # The tarball, the .deb and the .rpm for this architecture, by the
       # script CI also runs on every change. Their names carry no version, so
@@ -152,7 +215,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: build
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -170,9 +233,9 @@ jobs:
           pattern: luthier-*
           merge-multiple: true
 
-      # The build jobs have checked the tag against the workspace version. The
+      # `cli` has checked the tag against the workspace version. The
       # architectures are the ones whose tarball arrived: `publish` runs only
-      # once every build has succeeded, and each uploads one.
+      # once every package job has succeeded, and each uploads one.
       - name: Version and architectures
         run: |
           tag="${{ inputs.tag || github.ref_name }}"

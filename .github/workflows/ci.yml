@@ -79,7 +79,8 @@ jobs:
   # release only runs it on a tag, and a broken nfpm.yaml or install.sh found
   # there leaves a tag without a release. The same scripts, from a debug build;
   # what is checked here is the packaging, and the release job checks the
-  # static binary itself. On Ubuntu 22.04, as release.yml's builds are: the
+  # static binary itself, and the `musl` job below builds it the way the
+  # release does. On Ubuntu 22.04, as release.yml's `package` job is: the
   # desktop app links glibc, and the machine it is built on sets the oldest
   # glibc it runs on, so this is the only place the release's own tools
   # (mksquashfs, nfpm's input, the libxkbcommon-x11 it carries) are tried
@@ -209,6 +210,52 @@ jobs:
           name: tarball-${{ matrix.arch }}
           path: luthier-${{ matrix.arch }}-linux.tar.gz
           if-no-files-found: error
+
+  # The command line as the release builds it: static, against musl, with
+  # release.yml's `cli` job's toolchain on the same runners, and then run.
+  # Everything else here builds against glibc, so nothing else would notice
+  # a musl binary that cannot start; the first v0.9.0 tag found one, built
+  # on 22.04, whose musl-gcc cannot link a static PIE.
+  musl:
+    name: Static command line (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.runner }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET" -p luthier
+      # What packaging/package.sh asks of it, and the version it must report.
+      - name: The binary is static and runs
+        run: |
+          binary="target/$TARGET/release/luthier"
+          ldd "$binary" 2>&1 | grep -qE 'statically linked|not a dynamic executable'
+          "$binary" --version | grep -qx "luthier $(packaging/version.sh)"
+          "$binary" man > /dev/null
+          "$binary" completions bash > /dev/null
 
   # What the release's publish job does with both architectures' tarballs: one
   # install.sh carrying both SHA-256s. It runs on each architecture, so each
