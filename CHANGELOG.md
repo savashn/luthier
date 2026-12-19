@@ -15,6 +15,8 @@ about.
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-19
+
 ### Changed
 
 - **The desktop app is a package of its own**, `luthier-desktop`, which depends
@@ -58,6 +60,14 @@ about.
   milliseconds while another thread started a process, and the next command in
   the library failed with "locked". The lock is now waited for up to half a
   second before it is reported as held.
+
+### Security
+
+- **serde_json 1.0.157** (RUSTSEC-2026-0649, 0650 and 0659). None reaches
+  Luthier as built: two need the `raw_value` feature, which nothing in the
+  tree turns on, and the third a map keyed by `bool`, which nothing
+  declares. Moved anyway, with the floor in `Cargo.toml`, so the lock cannot
+  go back to a version that has them.
 
 ## [0.8.0] — 2026-11-27
 
@@ -570,7 +580,8 @@ The first release: everything below is new.
 - Every artifact is verified against its manifest checksum before it is
   extracted, cache hits included.
 
-[Unreleased]: https://github.com/savashn/luthier/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/savashn/luthier/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/savashn/luthier/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/savashn/luthier/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/savashn/luthier/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/savashn/luthier/compare/v0.5.0...v0.6.0
