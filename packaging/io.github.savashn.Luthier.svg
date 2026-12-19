@@ -1,10 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- A guitar body and neck, drawn plainly: the luthier's trade. -->
+  <!-- The logo in assets/logo.svg, a guitar neck bent into an L, on a tile.
+       The strings are drawn heavier than in the logo so that they survive
+       being shrunk to a launcher's size. -->
+  <defs>
+    <mask id="strings">
+      <rect x="350" y="168" width="556" height="834" fill="#fff"/>
+      <g stroke="#000" stroke-width="5">
+        <path d="M482 370V962M499.5 370V962M517 370V962M534.5 370V962"/>
+        <path d="M472 482H546M472 540H546M472 597H546M472 652H546M472 706H546M472 758H546"/>
+      </g>
+    </mask>
+  </defs>
   <rect x="8" y="8" width="112" height="112" rx="24" fill="#2b3a55"/>
-  <rect x="58" y="16" width="12" height="52" rx="3" fill="#e8c07d"/>
-  <rect x="54" y="12" width="20" height="10" rx="3" fill="#c9a063"/>
-  <circle cx="64" cy="82" r="26" fill="#e8c07d"/>
-  <circle cx="64" cy="70" r="16" fill="#e8c07d"/>
-  <circle cx="64" cy="80" r="7" fill="#2b3a55"/>
-  <rect x="62" y="22" width="4" height="78" fill="#2b3a55" opacity="0.35"/>
+  <g fill="#e8c07d" transform="translate(64 64) scale(0.122) translate(-627.5 -585)">
+      <path mask="url(#strings)" d="M437 212C460 205 480 188 508 188C535 188 555 205 578 212C572 260 562 330 568 375C570 390 578 400 582 405C565 420 556 440 556 470L558 830C558 900 572 929 640 930C770 932 845 880 885 808L848 982H370V970C420 955 455 920 458 850L462 470C462 440 452 420 440 405C446 395 452 385 452 370C455 330 445 260 437 212Z"/>
+      <rect x="424" y="255" width="22" height="13"/><rect x="403" y="241" width="27" height="40" rx="12"/>
+      <rect x="424" y="304" width="22" height="13"/><rect x="403" y="290" width="27" height="40" rx="12"/>
+      <rect x="424" y="354" width="22" height="13"/><rect x="403" y="340" width="27" height="40" rx="12"/>
+      <rect x="570" y="255" width="22" height="13"/><rect x="586" y="241" width="27" height="40" rx="12"/>
+      <rect x="570" y="304" width="22" height="13"/><rect x="586" y="290" width="27" height="40" rx="12"/>
+      <rect x="570" y="354" width="22" height="13"/><rect x="586" y="340" width="27" height="40" rx="12"/>
+  </g>
 </svg>

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="350 168 556 834" role="img" aria-labelledby="title">
+  <title id="title">Luthier</title>
+  <!-- A guitar neck bent into an L. The strings and frets are cut out of the
+       shape, so the background shows through them on any colour. -->
+  <style>
+    .ink { fill: #111; }
+    @media (prefers-color-scheme: dark) { .ink { fill: #eee; } }
+  </style>
+  <defs>
+    <mask id="strings">
+      <rect x="350" y="168" width="556" height="834" fill="#fff"/>
+      <g stroke="#000" stroke-width="3.5">
+        <path d="M482 370V962M499.5 370V962M517 370V962M534.5 370V962"/>
+        <path d="M472 482H546M472 540H546M472 597H546M472 652H546M472 706H546M472 758H546"/>
+      </g>
+    </mask>
+  </defs>
+  <g class="ink">
+    <path mask="url(#strings)" d="M437 212C460 205 480 188 508 188C535 188 555 205 578 212C572 260 562 330 568 375C570 390 578 400 582 405C565 420 556 440 556 470L558 830C558 900 572 929 640 930C770 932 845 880 885 808L848 982H370V970C420 955 455 920 458 850L462 470C462 440 452 420 440 405C446 395 452 385 452 370C455 330 445 260 437 212Z"/>
+    <rect x="424" y="255" width="22" height="13"/><rect x="403" y="241" width="27" height="40" rx="12"/>
+    <rect x="424" y="304" width="22" height="13"/><rect x="403" y="290" width="27" height="40" rx="12"/>
+    <rect x="424" y="354" width="22" height="13"/><rect x="403" y="340" width="27" height="40" rx="12"/>
+    <rect x="570" y="255" width="22" height="13"/><rect x="586" y="241" width="27" height="40" rx="12"/>
+    <rect x="570" y="304" width="22" height="13"/><rect x="586" y="290" width="27" height="40" rx="12"/>
+    <rect x="570" y="354" width="22" height="13"/><rect x="586" y="340" width="27" height="40" rx="12"/>
+  </g>
+</svg>
