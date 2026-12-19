@@ -14,6 +14,12 @@ updates:
         # failed the whole group, security fixes included; zip's majors change
         # its API, as 9 did. Alone, each holds back only itself.
         exclude-patterns: ["sevenz-rust2", "zip"]
+    ignore:
+      # Must be the version Slint itself uses, so that its `fontconfig-dlopen`
+      # feature reaches the copy Slint's text layout links: a newer one is a
+      # second copy nothing uses, and the build needs fontconfig.pc again
+      # (crates/luthier-desktop/Cargo.toml). It moves with Slint, by hand.
+      - dependency-name: fontique
 
   - package-ecosystem: github-actions
     directory: /
