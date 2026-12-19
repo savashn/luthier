@@ -41,9 +41,10 @@ env:
 jobs:
   # Each architecture on a runner of its own kind, so its suite runs and its
   # binary generates the man page and completions natively, without emulation.
-  # Both on Ubuntu 24.04, so the two builds use the same musl-tools; move them
-  # to a newer release together. `publish` takes the architectures from what
-  # this matrix delivered, so they are listed here alone.
+  # Both on Ubuntu 22.04, so the two builds use the same musl-tools and glibc;
+  # ci.yml's packaging job builds on the same pair, so move all four together.
+  # `publish` takes the architectures from what this matrix delivered, so they
+  # are listed here alone.
   build:
     name: Build (${{ matrix.arch }})
     strategy:

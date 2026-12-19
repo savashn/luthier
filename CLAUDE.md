@@ -655,7 +655,8 @@ static binary as a tarball and a `.deb` and an `.rpm` of the same files
 into `~/.local` — extras is inside the binaries — all with build provenance attested
 through Sigstore (`gh attestation verify`). Nothing is signed by hand. Each
 architecture builds and runs the suite on a runner of its own kind
-(`ubuntu-24.04-arm` for aarch64), and `packaging/package.sh` packages it;
+(`ubuntu-22.04-arm` for aarch64, for the glibc floor the desktop app
+keeps), and `packaging/package.sh` packages it;
 `packaging/install-script.sh` then fills the `packaging/install.sh` template
 in with the version and each tarball's SHA-256. CI runs both on every
 change, on both architectures. Adding a file to the tarball means adding it

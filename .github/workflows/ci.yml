@@ -25,9 +25,9 @@ env:
 jobs:
   # On both architectures a release builds for: the release runs the suite on
   # each before it builds, so a test that only holds on x86_64 would otherwise
-  # first fail on a tag. Both on Ubuntu 24.04, as the release builds are, so
-  # the two differ only in architecture; move the pair to a newer release
-  # together, here, in release.yml and in nix.yml.
+  # first fail on a tag. Both on Ubuntu 24.04, so the two differ only in
+  # architecture. The suite checks the code, not the libc, so it runs on a
+  # current release; the packaging below is built where the release builds.
   test:
     name: Test (${{ matrix.arch }})
     strategy:
@@ -79,7 +79,11 @@ jobs:
   # release only runs it on a tag, and a broken nfpm.yaml or install.sh found
   # there leaves a tag without a release. The same scripts, from a debug build;
   # what is checked here is the packaging, and the release job checks the
-  # static binary itself.
+  # static binary itself. On Ubuntu 22.04, as release.yml's builds are: the
+  # desktop app links glibc, and the machine it is built on sets the oldest
+  # glibc it runs on, so this is the only place the release's own tools
+  # (mksquashfs, nfpm's input, the libxkbcommon-x11 it carries) are tried
+  # before a tag. Move the two files together.
   package:
     name: Packaging (${{ matrix.arch }})
     strategy:
@@ -87,9 +91,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       ARCH: ${{ matrix.arch }}
@@ -137,20 +141,28 @@ jobs:
             test -f "squashfs-root/usr/lib/x11-fallback/$lib"
           done
 
-      # The window, on an X server, in a fresh Ubuntu with the display
+      # The window, on an X server, in a fresh system with the display
       # libraries a desktop has: first with libxkbcommon-x11, which the app
       # must take from the system, then without it, as on an X11 desktop
-      # that lacks it, where it must take the image's pair.
-      - name: The AppImage opens a window, with and without libxkbcommon-x11
+      # that lacks it, where it must take the image's pair. On the oldest
+      # systems docs/INSTALL.md promises (glibc 2.35 and 2.36), which hold
+      # the build to that promise, and on the newest Ubuntu, where most
+      # people will run it.
+      - name: The AppImage opens a window, old systems and new, with and without libxkbcommon-x11
         run: |
-          docker run --rm -v "$PWD:/w:ro" -w /w -e ARCH ubuntu:24.04 sh -ec '
-            apt-get update -qq
-            apt-get install -qq -y --no-install-recommends xvfb xauth \
-              libx11-6 libxcursor1 libxi6 libxrandr2 libfontconfig1 fonts-dejavu-core \
-              libxkbcommon-x11-0 > /dev/null
-            packaging/appimage-smoke.sh "luthier-desktop-$ARCH-linux.AppImage" system
-            dpkg --remove --force-depends libxkbcommon-x11-0 > /dev/null
-            packaging/appimage-smoke.sh "luthier-desktop-$ARCH-linux.AppImage" fallback'
+          for image in ubuntu:22.04 debian:12 ubuntu:latest; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD:/w:ro" -w /w -e ARCH "$image" sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -qq -y --no-install-recommends xvfb xauth \
+                libx11-6 libxcursor1 libxi6 libxrandr2 libfontconfig1 fonts-dejavu-core \
+                libxkbcommon-x11-0 > /dev/null
+              packaging/appimage-smoke.sh "luthier-desktop-$ARCH-linux.AppImage" system
+              dpkg --remove --force-depends libxkbcommon-x11-0 > /dev/null
+              packaging/appimage-smoke.sh "luthier-desktop-$ARCH-linux.AppImage" fallback'
+            echo "::endgroup::"
+          done
 
       # The command line alone, then the desktop app with it, which brings
       # in the display libraries it names; removing the command line takes
