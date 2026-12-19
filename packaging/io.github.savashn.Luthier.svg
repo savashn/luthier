@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- The logo in assets/logo.svg, a guitar neck bent into an L, on a tile.
-       The strings are drawn heavier than in the logo so that they survive
-       being shrunk to a launcher's size. -->
+  <!-- The logo in assets/logo.svg, a guitar neck bent into an L, white on a
+       black tile: the logo's own dark-scheme colours. The strings are drawn
+       heavier than in the logo so that they survive being shrunk to a
+       launcher's size. -->
   <defs>
     <mask id="strings">
       <rect x="350" y="168" width="556" height="834" fill="#fff"/>
@@ -11,8 +12,8 @@
       </g>
     </mask>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="#2b3a55"/>
-  <g fill="#e8c07d" transform="translate(64 64) scale(0.122) translate(-627.5 -585)">
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#111"/>
+  <g fill="#eee" transform="translate(64 64) scale(0.122) translate(-627.5 -585)">
       <path mask="url(#strings)" d="M437 212C460 205 480 188 508 188C535 188 555 205 578 212C572 260 562 330 568 375C570 390 578 400 582 405C565 420 556 440 556 470L558 830C558 900 572 929 640 930C770 932 845 880 885 808L848 982H370V970C420 955 455 920 458 850L462 470C462 440 452 420 440 405C446 395 452 385 452 370C455 330 445 260 437 212Z"/>
       <rect x="424" y="255" width="22" height="13"/><rect x="403" y="241" width="27" height="40" rx="12"/>
       <rect x="424" y="304" width="22" height="13"/><rect x="403" y="290" width="27" height="40" rx="12"/>

@@ -15,6 +15,11 @@ about.
 
 ## [Unreleased]
 
+### Changed
+
+- The desktop app's icon is the logo white on a black tile, the logo's own
+  colours, instead of gold on blue.
+
 ## [0.9.0] — 2026-12-19
 
 ### Changed
