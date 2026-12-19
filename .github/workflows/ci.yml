@@ -100,8 +100,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # The runner in the key: rust-cache's own key names the OS ("Linux"),
+      # not its release, so a cache saved on 24.04 was restored here and
+      # linked objects built against glibc 2.39 on a 2.35 system.
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.runner }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Once: the scripts are the same on both architectures.

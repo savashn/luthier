@@ -69,7 +69,12 @@ jobs:
         with:
           targets: ${{ env.TARGET }}
 
+      # The runner in the key, so that moving the matrix to another Ubuntu
+      # does not restore objects built against another glibc: rust-cache's
+      # own key names the OS, not its release.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.runner }}
 
       # squashfs-tools for the AppImage, and the libxkbcommon-x11 it
       # carries for X11 desktops without one.
