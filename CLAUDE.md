@@ -738,7 +738,7 @@ list:
   architectures from the tarballs that arrive);
 - `ci.yml`: the `test`, `package`, `musl` and `install-script` matrices, the
   `musl` job's `CC_<triple>` and linker variables, and the
-  `install-script.sh` call; `nix.yml`'s matrix, `systems` in `flake.nix` and
+  `install-script.sh` call; `nix.yml`'s two matrices, `systems` in `flake.nix` and
   `platforms` in `nix/package.nix`;
 - `packaging/`: the `case` in `package.sh` (nfpm's name for it, and an nfpm
   build pinned for it as a build host), the `case` in `appimage.sh` (the

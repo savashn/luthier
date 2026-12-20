@@ -418,7 +418,27 @@ Then the Nix-facing work, in order of what unblocks what:
 1. **A nixpkgs package.** The repository's flake builds one
    (`nix/package.nix`, the suite as its check phase), which is what 2 needed.
    Upstreaming it to nixpkgs is still open, and would let a user without the
-   flake input have it.
+   flake input have it, built by Hydra and served from cache.nixos.org. The
+   recipe already does what nixpkgs asks of one: the suite runs offline in
+   the sandbox, the man page and completions are written only where the
+   build can run the binary, and `versionCheckHook` runs it. A submitted
+   copy would differ in fetching a tag (`fetchFromGitHub`, `cargoHash`, and
+   the version written out, since reading `Cargo.toml` from a fetched source
+   is import from derivation), in naming a maintainer, and in
+   `passthru.updateScript`. It would be the command line alone, since the
+   desktop app is still a prototype. What holds it back is nixpkgs' own bar
+   for a new package (`pkgs/README.md`, *Quick Start to Adding a Package*):
+   not "too immature", and users beyond its author, which a project's own
+   submission is "often a sign" it lacks.
+
+   Until then, a binary cache. `nix.yml` reads from the Cachix cache the
+   repository variable `CACHIX_CACHE` names, and a push to `main` writes what
+   it built there; with no variable it does neither. A cache serves only
+   the exact derivations it holds, so the Home Manager module's defaults are
+   the flake's own packages (`nix/tests/eval.nix` checks it), and a user who
+   has the flake follow their nixpkgs builds Luthier anyway. Once the cache
+   exists, its public key goes in `docs/NIX.md` and in `flake.nix`'s
+   `nixConfig`, and what trusting it means in `SECURITY.md`.
 2. **A Home Manager module — done.** `programs.luthier` (`nix/hm-module.nix`,
    documented in `docs/NIX.md`) writes the declared packages to a file in
    the export format and applies it with `import --keep-going`, `--prune`
@@ -430,9 +450,18 @@ Then the Nix-facing work, in order of what unblocks what:
    verification and placement; a failure warns rather than failing the
    switch. Tested against real Home Manager: install, a second switch doing
    nothing, pruning, a missing disk and a withdrawn version, and since 0.6
-   by `nix/tests/hm/run.sh`, by hand when the module changes. This is the thing
+   by `nix/tests/hm/run.sh`, by hand when the module changes, and evaluated
+   in CI by `nix/tests/eval.nix`. This is the thing
    a Nix user actually wants; 3 below is an alternative to it, not a
    prerequisite.
+
+   It is not proposed to Home Manager for now. There it would ship apart
+   from the binary it drives, so a command-line feature it needs (as
+   `--prune` and `--keep-going` were) would wait for nixpkgs to carry that
+   release; Home Manager's tests check the files a module generates and
+   never run activation, which is where this module's behaviour is; and
+   Home Manager asks a new module for few options, and for its program to
+   be a nixpkgs package (`lib.mkPackageOption`), so 1 comes first.
 3. **`luthier nix export`.** Emit a derivation set instead of installing one.
    Every artifact already carries a URL, a `sha256` and a size; no manifest can
    run a command; no manifest can name a destination. So a package translates
