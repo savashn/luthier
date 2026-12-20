@@ -16,6 +16,13 @@ on:
       - 'crates/**'
       # Built into the binary.
       - 'extras/**'
+      # Read by the build too (the filesets in nix/package.nix and
+      # nix/desktop.nix): a change to one is a new derivation, to be built,
+      # and cached, as much as a change to the code is.
+      - 'rustfmt.toml'
+      - 'schemas/**'
+      - 'packaging/io.github.savashn.Luthier.desktop'
+      - 'packaging/io.github.savashn.Luthier.svg'
       - '.github/workflows/nix.yml'
   push:
     branches: [main]
@@ -27,6 +34,10 @@ on:
       - 'Cargo.lock'
       - 'crates/**'
       - 'extras/**'
+      - 'rustfmt.toml'
+      - 'schemas/**'
+      - 'packaging/io.github.savashn.Luthier.desktop'
+      - 'packaging/io.github.savashn.Luthier.svg'
       - '.github/workflows/nix.yml'
   workflow_dispatch:
 

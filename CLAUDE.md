@@ -327,6 +327,10 @@ the crate map keeps that out of `luthier-manifest`.
   `HOME` and checks what they did — never activating, which touches the
   real profile. It needs the network (the OAS index, matsuri from GitHub),
   so it is run by hand and not in CI; extend it with the module.
+- **The Nix build's inputs are listed twice**: the `lib.fileset` in
+  `nix/package.nix` and `nix/desktop.nix`, and `paths` in `nix.yml`. A file
+  the build reads that the workflow does not watch changes the derivation
+  without CI building it, or caching it; add a file to both or neither.
 - **There are no environments, by decision.** 0.2 had `luthier env`,
   `--env` and `LUTHIER_ENV`; 0.3 removed them because `CLAP_PATH` and
   `VST3_PATH` only extend the standard locations (no real isolation), the
