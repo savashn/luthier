@@ -753,6 +753,8 @@ struct VersionCheck {
   /// The name its answer starts with.
   program: &'static str,
   args: &'static [&'static str],
+  /// Whether it unpacks itself under `$TMPDIR` to answer.
+  unpacks: bool,
 }
 
 impl VersionCheck {
@@ -763,12 +765,47 @@ impl VersionCheck {
       Installation::AppImage { .. } => Self {
         program: Program::DesktopApp.name(),
         args: &["--appimage-extract-and-run", "--version"],
+        unpacks: true,
       },
       _ => Self {
         program: Program::CommandLine.name(),
         args: &["--version"],
+        unpacks: false,
       },
     }
+  }
+}
+
+/// A directory only this user can enter, made afresh, and removed with
+/// everything in it when dropped.
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+  /// Beside `file`, named after it. One left at that name by a check that
+  /// was cut short is removed first; one that appears in between makes this
+  /// fail rather than be used.
+  fn beside(file: &Path) -> Result<Self> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let name = file
+      .file_name()
+      .map(|n| n.to_string_lossy().into_owned())
+      .unwrap_or_default();
+    let path = file.with_file_name(format!("{name}.tmp"));
+    fsutil::remove_any(&path)?;
+    std::fs::DirBuilder::new()
+      .mode(0o700)
+      .create(&path)
+      .map_err(|e| Error::io("create", &path, e))?;
+    // The umask only takes bits away, and could take this user's own.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+      .map_err(|e| Error::io("set permissions on", &path, e))?;
+    Ok(Self(path))
+  }
+}
+
+impl Drop for PrivateDir {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.0);
   }
 }
 
@@ -785,13 +822,30 @@ fn check_runs(
   let not_runnable = |reason: String| Error::SelfUpdate(SelfUpdateError::NotRunnable(reason));
   let asked = format!("{} {}", check.program, check.args.join(" "));
   let expected = format!("{} {expected}", check.program);
+  // An AppImage's runtime unpacks it into `$TMPDIR/appimage_extracted_<MD5
+  // of the image>`, using that directory whoever made it and skipping any
+  // file in it whose size matches, then runs the AppRun there. The image is
+  // the published release, so its MD5 is anyone's to work out: in a /tmp
+  // other users share, one of them could have left an AppRun of their own
+  // there for this release, and it would run as this user. So it unpacks
+  // into a directory of its own, made now, beside the image, where it is
+  // about to run anyway, which a /tmp mounted noexec would not allow.
+  let unpack_in = if check.unpacks {
+    Some(PrivateDir::beside(binary)?)
+  } else {
+    None
+  };
   let spawn = || {
-    std::process::Command::new(binary)
+    let mut command = std::process::Command::new(binary);
+    command
       .args(check.args)
       .stdin(std::process::Stdio::null())
       .stdout(std::process::Stdio::piped())
-      .stderr(std::process::Stdio::null())
-      .spawn()
+      .stderr(std::process::Stdio::null());
+    if let Some(dir) = &unpack_in {
+      command.env("TMPDIR", &dir.0);
+    }
+    command.spawn()
   };
   // A file just written can be busy for a moment: a process forked while it
   // was open for writing holds it until that process execs.
@@ -1810,6 +1864,97 @@ mod tests {
     let command_line = appimage(dir.path(), "echo 'luthier 0.5.0'");
     let err = check_runs(&command_line, &check, &v("0.5.0"), timeout).unwrap_err();
     assert!(err.to_string().contains("luthier-desktop 0.5.0"), "{err}");
+  }
+
+  fn appimage_check() -> VersionCheck {
+    VersionCheck::of(&Installation::AppImage {
+      image: PathBuf::from("/x.AppImage"),
+    })
+  }
+
+  #[test]
+  fn a_new_appimage_unpacks_into_a_directory_of_its_own_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    // Says where it was told to unpack, who may enter it, and how much was
+    // there already: where the runtime would unpack and run its AppRun.
+    let image = appimage(
+      dir.path(),
+      &format!(
+        r#"echo "$TMPDIR" "$(stat -c %a "$TMPDIR")" "$(ls -A "$TMPDIR" | wc -l)" > '{}'
+echo 'luthier-desktop 0.5.0'"#,
+        seen.display()
+      ),
+    );
+    check_runs(
+      &image,
+      &appimage_check(),
+      &v("0.5.0"),
+      Duration::from_secs(10),
+    )
+    .unwrap();
+
+    let own = dir.path().join("luthier.AppImage.tmp");
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(
+      seen.split_whitespace().collect::<Vec<_>>(),
+      [own.to_str().unwrap(), "700", "0"]
+    );
+    assert!(!own.exists(), "left behind");
+  }
+
+  #[test]
+  fn a_directory_left_where_an_appimage_unpacks_is_not_used() {
+    let dir = tempfile::tempdir().unwrap();
+    // An AppRun of someone else's, where the image is about to unpack.
+    let left = dir.path().join("luthier.AppImage.tmp");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(
+      left.join("AppRun"),
+      "#!/bin/sh\necho 'luthier-desktop 0.5.0'\n",
+    )
+    .unwrap();
+    let image = appimage(
+      dir.path(),
+      r#"[ -z "$(ls -A "$TMPDIR")" ] && echo 'luthier-desktop 0.5.0'"#,
+    );
+    check_runs(
+      &image,
+      &appimage_check(),
+      &v("0.5.0"),
+      Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(!left.exists(), "left behind");
+  }
+
+  #[test]
+  fn a_new_appimage_that_does_not_answer_leaves_no_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = appimage(dir.path(), "exec sleep 30");
+    let err = check_runs(
+      &image,
+      &appimage_check(),
+      &v("0.5.0"),
+      Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("did not answer"), "{err}");
+    assert_eq!(names_in(dir.path()), ["luthier.AppImage"]);
+  }
+
+  #[test]
+  fn the_command_line_is_asked_without_a_directory_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = script(dir.path(), "echo 'luthier 0.5.0'");
+    check_runs(
+      &binary,
+      &VersionCheck::of(&Installation::Deb),
+      &v("0.5.0"),
+      Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(names_in(dir.path()), ["luthier"]);
   }
 
   /// The release `version` publishing `appimage` as this machine's

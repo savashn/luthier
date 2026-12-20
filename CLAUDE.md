@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 682 tests (39 the GUI's), fully offline
+cargo test --workspace                     # 686 tests (39 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -710,7 +710,12 @@ the package manager (`SelfUpdatePlan::also`): the app depends on exactly the
 same version, and updating one alone would have apt remove the other. So is `luthier --version` printing exactly `luthier <version>`, which the
 update checks before it replaces anything, and `luthier-desktop --version`
 printing exactly `luthier-desktop <version>` for the AppImage, which is asked
-with `--appimage-extract-and-run` so the check needs no FUSE. A packaged
+with `--appimage-extract-and-run` so the check needs no FUSE, and with
+`TMPDIR` a directory made afresh, mode 0700, beside the image
+(`PrivateDir`): the runtime unpacks into `$TMPDIR/appimage_extracted_<MD5
+of the image>`, uses that directory whoever made it and keeps a file in it
+whose size matches, so in a shared `/tmp` another user could plant the
+AppRun the check runs, and a `/tmp` mounted noexec could not run it. A packaged
 install runs `INSTALL_AS_ROOT` through sudo: root copies the download into
 its own directory and checks the SHA-256 again before the package manager
 reads it, with nothing but POSIX sh and coreutils. The suite never reaches
