@@ -1,12 +1,15 @@
-//! Luthier updating itself: `luthier upgrade --self`.
+//! Luthier updating itself: `luthier upgrade --self`, and the desktop app
+//! replacing its own AppImage.
 //!
 //! A release publishes, for each architecture, the tarball the install script
-//! and a hand install put in place, and a .deb and an .rpm of the same files.
-//! An update goes the way the running binary came: a standalone binary is
-//! replaced where it is, with the man page and completions the install script
-//! put beside it; a packaged one is handed to its package manager, so the
-//! package database stays right; one in the Nix store, or in a directory some
-//! other package manager owns, is left to whatever put it there.
+//! and a hand install put in place, and a .deb and an .rpm of the same files;
+//! and the desktop app as a .deb, an .rpm and an AppImage. An update goes the
+//! way the running binary came: a standalone binary is replaced where it is,
+//! with the man page and completions the install script put beside it, and
+//! so is an AppImage; a packaged one is handed to its package manager, so the
+//! package database stays right; one in the Nix store, in a directory some
+//! other package manager owns, or built from source, is left to whatever put
+//! it there.
 //!
 //! What is downloaded is checked against the SHA-256 GitHub publishes for each
 //! release asset, through the same [`Downloader`] as every artifact, so nothing
@@ -20,6 +23,7 @@ use crate::fsutil;
 use luthier_manifest::{ArchiveFormat, Sha256Hash};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -39,6 +43,29 @@ const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The version of this build. Every crate in the workspace carries the same.
 pub fn this_version() -> Version {
   Version::parse(env!("CARGO_PKG_VERSION")).expect("the workspace version is semver")
+}
+
+/// Which of Luthier's two programs is running. What a release offers to
+/// update it with, and what its package is called, depend on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Program {
+  /// `luthier`, published as a tarball, a .deb and an .rpm.
+  #[default]
+  CommandLine,
+  /// `luthier-desktop`, published as a .deb, an .rpm and an AppImage.
+  DesktopApp,
+}
+
+impl Program {
+  /// Its name: the binary's, its .deb's and .rpm's, and the first word of
+  /// what `--version` prints.
+  pub fn name(self) -> &'static str {
+    match self {
+      Program::CommandLine => "luthier",
+      Program::DesktopApp => "luthier-desktop",
+    }
+  }
 }
 
 /// The running executable as the kernel names it, links resolved, so an
@@ -114,39 +141,63 @@ pub fn parse_release(json: &[u8]) -> Result<Release> {
 }
 
 /// A release newer than the running build, for the line after `update` and
-/// `outdated`.
+/// `outdated`, and the desktop app's notice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NewerLuthier {
   pub current: Version,
   pub latest: Version,
-  /// Whether `luthier upgrade --self` updates this installation. When it
-  /// does not, the way it was installed does.
-  pub updates_itself: bool,
+  /// What installs it here.
+  pub updated_by: UpdatedBy,
+}
+
+/// What updates an installation to a newer release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdatedBy {
+  /// `luthier upgrade --self`, at a terminal, where sudo can ask for the
+  /// password a .deb or .rpm needs. A packaged desktop app moves with the
+  /// command line it depends on.
+  UpgradeSelf,
+  /// The desktop app, from its window: it replaces its own AppImage.
+  DesktopApp,
+  /// Whatever installed it: Nix, another package manager, or a build from
+  /// source.
+  WhatInstalledIt,
 }
 
 /// How the running binary was installed, which decides how it is updated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Installation {
-  /// By the install script or by hand: replaced where it is.
+  /// The command line, by the install script or by hand: replaced where it
+  /// is.
   Standalone { binary: PathBuf },
   /// From the .deb: updated through apt.
   Deb,
   /// From the .rpm: updated through dnf, or zypper on openSUSE.
   Rpm,
+  /// The desktop app's AppImage, which the user downloaded and keeps where
+  /// they like, as a standalone binary: replaced where it is.
+  AppImage { image: PathBuf },
   /// In the Nix store, which is read-only: updated through Nix.
   Nix,
   /// In a directory a package manager owns, by one other than dpkg and rpm:
   /// pacman from the AUR, Homebrew, another distribution's. Replacing its
   /// file would leave that package manager's records wrong.
   ForeignPackage { binary: PathBuf },
+  /// A build no release publishes: the desktop app outside any package or
+  /// AppImage, built from source or copied by hand, or either program in an
+  /// AppImage someone else made. Nothing a release holds can replace it.
+  Unpublished { binary: PathBuf },
 }
 
 impl Installation {
-  /// Works out how `binary`, the running executable, was installed: from
-  /// where it is, and whether dpkg or rpm lists it as one of their files.
-  pub fn of(binary: &Path) -> Self {
-    let deb_listed = std::fs::read_to_string("/var/lib/dpkg/info/luthier.list")
+  /// Works out how `binary`, the running executable of `program`, was
+  /// installed: from where it is, whether dpkg or rpm lists it as one of
+  /// their files, and whether an AppImage's runtime started it.
+  pub fn of(binary: &Path, program: Program) -> Self {
+    let name = program.name();
+    let deb_listed = std::fs::read_to_string(format!("/var/lib/dpkg/info/{name}.list"))
       .is_ok_and(|list| list.lines().any(|line| Path::new(line) == binary));
     // Only a binary under /usr can be the .rpm's; asking rpm costs a process.
     // By name: a distribution's own package of it is not ours to replace.
@@ -157,21 +208,72 @@ impl Installation {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|output| {
-          output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "luthier"
+          output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == name
         });
-    classify(binary, deb_listed, rpm_owned)
+    let appimage = appimage_holding(
+      binary,
+      std::env::var_os("APPDIR").as_deref(),
+      std::env::var_os("APPIMAGE").as_deref(),
+    );
+    classify(binary, program, appimage, deb_listed, rpm_owned)
   }
 
-  /// Whether `luthier upgrade --self` updates an installation like this one.
-  pub fn updates_itself(&self) -> bool {
-    matches!(
-      self,
-      Installation::Standalone { .. } | Installation::Deb | Installation::Rpm
-    )
+  /// What updates an installation like this one.
+  pub fn updated_by(&self) -> UpdatedBy {
+    match self {
+      Installation::Standalone { .. } | Installation::Deb | Installation::Rpm => {
+        UpdatedBy::UpgradeSelf
+      }
+      Installation::AppImage { .. } => UpdatedBy::DesktopApp,
+      Installation::Nix
+      | Installation::ForeignPackage { .. }
+      | Installation::Unpublished { .. } => UpdatedBy::WhatInstalledIt,
+    }
+  }
+
+  /// The file an update replaces where it is, for an installation whose
+  /// file is the user's own rather than a package manager's.
+  pub fn replaced_in_place(&self) -> Option<&Path> {
+    match self {
+      Installation::Standalone { binary } => Some(binary),
+      Installation::AppImage { image } => Some(image),
+      _ => None,
+    }
   }
 }
 
-fn classify(binary: &Path, deb_listed: bool, rpm_owned: bool) -> Installation {
+/// The AppImage `binary` runs from, if an AppImage's runtime started it: the
+/// runtime mounts the image, or unpacks it without FUSE, at `APPDIR`, and
+/// names the file in `APPIMAGE`. Whatever the app starts inherits both, so
+/// the binary must be inside `APPDIR` too, or every program run from a
+/// terminal that an AppImage opened would take itself for that AppImage.
+fn appimage_holding(
+  binary: &Path,
+  appdir: Option<&OsStr>,
+  appimage: Option<&OsStr>,
+) -> Option<PathBuf> {
+  let appdir = Path::new(appdir?);
+  let image = Path::new(appimage?);
+  // Not absolute is not the runtime's; an empty APPDIR would hold anything.
+  (appdir.is_absolute() && image.is_absolute() && binary.starts_with(appdir))
+    .then(|| image.to_path_buf())
+}
+
+fn classify(
+  binary: &Path,
+  program: Program,
+  appimage: Option<PathBuf>,
+  deb_listed: bool,
+  rpm_owned: bool,
+) -> Installation {
+  if let Some(image) = appimage {
+    // The AppImage a release publishes holds the desktop app alone: one
+    // around the command line was made by someone else.
+    return match program {
+      Program::DesktopApp => Installation::AppImage { image },
+      Program::CommandLine => Installation::Unpublished { binary: image },
+    };
+  }
   if binary.starts_with("/nix/store") {
     Installation::Nix
   } else if deb_listed {
@@ -183,8 +285,12 @@ fn classify(binary: &Path, deb_listed: bool, rpm_owned: bool) -> Installation {
       binary: binary.to_path_buf(),
     }
   } else {
-    Installation::Standalone {
-      binary: binary.to_path_buf(),
+    let binary = binary.to_path_buf();
+    match program {
+      Program::CommandLine => Installation::Standalone { binary },
+      // No release publishes the desktop app on its own: the tarball holds
+      // the command line alone.
+      Program::DesktopApp => Installation::Unpublished { binary },
     }
   }
 }
@@ -203,7 +309,8 @@ fn owned_by_a_package_manager(binary: &Path) -> bool {
 }
 
 /// A file a standalone update replaces: `from` inside the release tarball's
-/// top directory, written over `path`.
+/// top directory, or for an AppImage the download itself, under its
+/// published name, written over `path`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Replacement {
   pub from: String,
@@ -292,7 +399,7 @@ pub struct SelfUpdatePlan {
   pub asset: Option<Asset>,
   /// For a standalone binary, every file it replaces, the binary first: the
   /// man page and completions the install script put beside it, where they
-  /// are.
+  /// are. For an AppImage, the image alone.
   pub replaces: Vec<Replacement>,
   /// For a packaged binary, how the download is installed.
   pub package: Option<PackageInstall>,
@@ -343,7 +450,13 @@ pub fn plan(
         },
       ));
     }
+    Installation::Unpublished { binary } => {
+      return Err(Error::SelfUpdate(SelfUpdateError::Unpublished {
+        binary: binary.clone(),
+      }));
+    }
     Installation::Standalone { .. } => format!("luthier-{}-linux.tar.gz", host.arch),
+    Installation::AppImage { .. } => format!("luthier-desktop-{}-linux.AppImage", host.arch),
     Installation::Deb => format!("luthier-{}-linux.deb", host.arch),
     Installation::Rpm => format!("luthier-{}-linux.rpm", host.arch),
   };
@@ -362,17 +475,12 @@ pub fn plan(
   }
 
   match &plan.installation {
-    Installation::Standalone { binary } => {
-      plan.replaces = replacements(binary);
-      // Each file is renamed into place, which takes its directory.
-      for replacement in &plan.replaces {
-        let dir = replacement.path.parent().unwrap_or(Path::new("/"));
-        if rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_err() {
-          return Err(Error::SelfUpdate(SelfUpdateError::NotWritable {
-            dir: dir.to_path_buf(),
-          }));
-        }
-      }
+    Installation::Standalone { binary } => plan.replaces = replacements(binary),
+    Installation::AppImage { image } => {
+      plan.replaces = vec![Replacement {
+        from: name.clone(),
+        path: image.clone(),
+      }];
     }
     Installation::Deb => {
       plan.package = Some(PackageInstall {
@@ -397,7 +505,18 @@ pub fn plan(
         },
       });
     }
-    Installation::Nix | Installation::ForeignPackage { .. } => unreachable!("refused above"),
+    Installation::Nix | Installation::ForeignPackage { .. } | Installation::Unpublished { .. } => {
+      unreachable!("refused above")
+    }
+  }
+  // Each file is renamed into place, which takes its directory.
+  for replacement in &plan.replaces {
+    let dir = replacement.path.parent().unwrap_or(Path::new("/"));
+    if rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_err() {
+      return Err(Error::SelfUpdate(SelfUpdateError::NotWritable {
+        dir: dir.to_path_buf(),
+      }));
+    }
   }
   if plan.package.as_ref().is_some_and(|p| p.sudo) && !host.has_sudo {
     return Err(Error::SelfUpdate(SelfUpdateError::CouldNotRun {
@@ -510,6 +629,10 @@ pub async fn apply(
     }
     return install_package(package, &files);
   }
+  if let Installation::AppImage { .. } = plan.installation {
+    // The download is the image itself.
+    return put_in_place(plan, std::slice::from_ref(&fetched.path));
+  }
 
   let unpacked = work_dir.join("unpacked");
   fsutil::remove_any(&unpacked)?;
@@ -523,14 +646,17 @@ pub async fn apply(
   )?;
   let top = single_directory(&unpacked)
     .ok_or_else(|| Error::SelfUpdate(SelfUpdateError::BadTarball(asset.name.clone())))?;
-  for replacement in &plan.replaces {
-    if !top.join(&replacement.from).is_file() {
-      return Err(Error::SelfUpdate(SelfUpdateError::BadTarball(
-        asset.name.clone(),
-      )));
-    }
+  let sources: Vec<PathBuf> = plan
+    .replaces
+    .iter()
+    .map(|replacement| top.join(&replacement.from))
+    .collect();
+  if !sources.iter().all(|source| source.is_file()) {
+    return Err(Error::SelfUpdate(SelfUpdateError::BadTarball(
+      asset.name.clone(),
+    )));
   }
-  put_in_place(plan, &top)?;
+  put_in_place(plan, &sources)?;
   fsutil::remove_any(&unpacked)
 }
 
@@ -541,26 +667,29 @@ fn single_directory(dir: &Path) -> Option<PathBuf> {
   (entries.next().is_none() && first.is_dir()).then_some(first)
 }
 
-/// Copies each file from `top` beside the one it replaces, tries the new
-/// binary there, then renames them all over the old ones.
+/// Copies each of `sources` beside the file of `plan.replaces` it stands
+/// for, tries the new program there, then renames them all over the old
+/// ones.
 ///
 /// Beside, so each rename stays within one filesystem and is atomic: a reader
 /// sees the old file or the new one, and a running binary replaced this way
 /// keeps running. And the new binary is tried where it will run, not in the
 /// cache, which may be on a disk mounted `noexec`.
-fn put_in_place(plan: &SelfUpdatePlan, top: &Path) -> Result<()> {
+fn put_in_place(plan: &SelfUpdatePlan, sources: &[PathBuf]) -> Result<()> {
   let mut staged = Staged(Vec::new());
-  for replacement in &plan.replaces {
-    let mode = if replacement.from == "luthier" {
-      0o755
-    } else {
-      0o644
-    };
-    let path = stage(&top.join(&replacement.from), &replacement.path, mode)?;
+  for (index, (replacement, source)) in plan.replaces.iter().zip(sources).enumerate() {
+    // The program comes first, and is the one file that runs.
+    let mode = if index == 0 { 0o755 } else { 0o644 };
+    let path = stage(source, &replacement.path, mode)?;
     staged.0.push((path, replacement.path.clone()));
   }
   let (binary, _) = staged.0.first().expect("a plan replaces the binary first");
-  check_runs(binary, &plan.latest, VERSION_CHECK_TIMEOUT)?;
+  check_runs(
+    binary,
+    &VersionCheck::of(&plan.installation),
+    &plan.latest,
+    VERSION_CHECK_TIMEOUT,
+  )?;
 
   // The binary last: if a rename fails part-way, what is left is the old
   // Luthier with some new documentation, rather than a new one that says it
@@ -619,15 +748,46 @@ fn stage(source: &Path, destination: &Path, mode: u32) -> Result<PathBuf> {
   Ok(staged)
 }
 
+/// How a new program is asked its version before it replaces the old one.
+struct VersionCheck {
+  /// The name its answer starts with.
+  program: &'static str,
+  args: &'static [&'static str],
+}
+
+impl VersionCheck {
+  /// An AppImage is unpacked by its own runtime rather than mounted, so the
+  /// check needs no FUSE, as the release workflow runs it.
+  fn of(installation: &Installation) -> Self {
+    match installation {
+      Installation::AppImage { .. } => Self {
+        program: Program::DesktopApp.name(),
+        args: &["--appimage-extract-and-run", "--version"],
+      },
+      _ => Self {
+        program: Program::CommandLine.name(),
+        args: &["--version"],
+      },
+    }
+  }
+}
+
 /// Runs the new binary once before it replaces this one: a build for another
 /// architecture, one that reports another version, or one that does not
 /// answer in `timeout` goes no further.
-fn check_runs(binary: &Path, expected: &Version, timeout: Duration) -> Result<()> {
+fn check_runs(
+  binary: &Path,
+  check: &VersionCheck,
+  expected: &Version,
+  timeout: Duration,
+) -> Result<()> {
   use std::io::Read;
   let not_runnable = |reason: String| Error::SelfUpdate(SelfUpdateError::NotRunnable(reason));
+  let asked = format!("{} {}", check.program, check.args.join(" "));
+  let expected = format!("{} {expected}", check.program);
   let spawn = || {
     std::process::Command::new(binary)
-      .arg("--version")
+      .args(check.args)
       .stdin(std::process::Stdio::null())
       .stdout(std::process::Stdio::piped())
       .stderr(std::process::Stdio::null())
@@ -668,7 +828,7 @@ fn check_runs(binary: &Path, expected: &Version, timeout: Duration) -> Result<()
         let _ = child.kill();
         let _ = child.wait();
         return Err(not_runnable(format!(
-          "`luthier --version` did not answer within {} seconds",
+          "`{asked}` did not answer within {} seconds",
           timeout.as_secs_f32()
         )));
       }
@@ -678,9 +838,9 @@ fn check_runs(binary: &Path, expected: &Version, timeout: Duration) -> Result<()
   let reported = receiver
     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
     .unwrap_or_default();
-  if !status.success() || reported.trim() != format!("luthier {expected}") {
+  if !status.success() || reported.trim() != expected {
     return Err(not_runnable(format!(
-      "`luthier --version` said {:?}, not \"luthier {expected}\"",
+      "`{asked}` said {:?}, not {expected:?}",
       reported.trim()
     )));
   }
@@ -836,7 +996,10 @@ mod tests {
            "size": 40{digest} }},
         {{ "name": "luthier-desktop-x86_64-linux.rpm",
            "browser_download_url": "https://example.invalid/luthier-desktop-x86_64-linux.rpm",
-           "size": 50{digest} }}
+           "size": 50{digest} }},
+        {{ "name": "luthier-desktop-x86_64-linux.AppImage",
+           "browser_download_url": "https://example.invalid/luthier-desktop-x86_64-linux.AppImage",
+           "size": 60{digest} }}
       ] }}"#
     )
     .into_bytes()
@@ -868,7 +1031,7 @@ mod tests {
   fn a_release_is_read_with_its_version_and_digests() {
     let release = release("v0.5.0");
     assert_eq!(release.version, v("0.5.0"));
-    assert_eq!(release.assets.len(), 5);
+    assert_eq!(release.assets.len(), 6);
     assert_eq!(
       release.assets[0].sha256.as_ref().unwrap().to_string(),
       DIGEST
@@ -892,13 +1055,23 @@ mod tests {
     assert!(parse_release(&release_json("vnext", None)).is_err());
   }
 
+  /// How the command line at `binary` is classified, started by no AppImage.
+  fn command_line(binary: &Path, deb_listed: bool, rpm_owned: bool) -> Installation {
+    classify(binary, Program::CommandLine, None, deb_listed, rpm_owned)
+  }
+
+  /// How the desktop app at `binary` is classified, started by no AppImage.
+  fn desktop_app(binary: &Path, deb_listed: bool, rpm_owned: bool) -> Installation {
+    classify(binary, Program::DesktopApp, None, deb_listed, rpm_owned)
+  }
+
   #[test]
   fn the_install_is_told_by_place_and_package_database() {
     let bin = Path::new("/usr/bin/luthier");
-    assert_eq!(classify(bin, true, false), Installation::Deb);
-    assert_eq!(classify(bin, false, true), Installation::Rpm);
+    assert_eq!(command_line(bin, true, false), Installation::Deb);
+    assert_eq!(command_line(bin, false, true), Installation::Rpm);
     assert_eq!(
-      classify(
+      command_line(
         Path::new("/nix/store/abc-luthier-0.4.0/bin/luthier"),
         false,
         false
@@ -908,7 +1081,7 @@ mod tests {
     for standalone in ["/home/u/.local/bin/luthier", "/usr/local/bin/luthier"] {
       let path = Path::new(standalone);
       assert_eq!(
-        classify(path, false, false),
+        command_line(path, false, false),
         Installation::Standalone {
           binary: path.to_path_buf()
         }
@@ -925,14 +1098,14 @@ mod tests {
       "/home/linuxbrew/.linuxbrew/Cellar/luthier/0.4.0/bin/luthier",
     ] {
       let binary = PathBuf::from(owned);
-      let installation = classify(&binary, false, false);
+      let installation = command_line(&binary, false, false);
       assert_eq!(
         installation,
         Installation::ForeignPackage {
           binary: binary.clone()
         }
       );
-      assert!(!installation.updates_itself());
+      assert_eq!(installation.updated_by(), UpdatedBy::WhatInstalledIt);
       let err = plan(
         &release("v0.5.0"),
         &v("0.4.0"),
@@ -965,7 +1138,7 @@ mod tests {
 
   #[test]
   fn nix_is_left_to_nix() {
-    assert!(!Installation::Nix.updates_itself());
+    assert_eq!(Installation::Nix.updated_by(), UpdatedBy::WhatInstalledIt);
     let err = plan(
       &release("v0.5.0"),
       &v("0.4.0"),
@@ -1233,13 +1406,14 @@ mod tests {
   fn the_new_binary_must_name_exactly_the_expected_version() {
     let dir = tempfile::tempdir().unwrap();
     let timeout = Duration::from_secs(10);
+    let check = VersionCheck::of(&Installation::Deb);
     let good = script(dir.path(), "echo 'luthier 0.5.0'");
-    check_runs(&good, &v("0.5.0"), timeout).unwrap();
+    check_runs(&good, &check, &v("0.5.0"), timeout).unwrap();
     // A release candidate is not the release, though it contains its number.
     let candidate = script(dir.path(), "echo 'luthier 0.5.0-rc.1'");
-    assert!(check_runs(&candidate, &v("0.5.0"), timeout).is_err());
+    assert!(check_runs(&candidate, &check, &v("0.5.0"), timeout).is_err());
     let failing = script(dir.path(), "echo 'luthier 0.5.0'; exit 1");
-    assert!(check_runs(&failing, &v("0.5.0"), timeout).is_err());
+    assert!(check_runs(&failing, &check, &v("0.5.0"), timeout).is_err());
   }
 
   #[test]
@@ -1247,7 +1421,13 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let hanging = script(dir.path(), "exec sleep 30");
     let started = Instant::now();
-    let err = check_runs(&hanging, &v("0.5.0"), Duration::from_millis(200)).unwrap_err();
+    let err = check_runs(
+      &hanging,
+      &VersionCheck::of(&Installation::Deb),
+      &v("0.5.0"),
+      Duration::from_millis(200),
+    )
+    .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "{err}");
     assert!(err.to_string().contains("did not answer"), "{err}");
   }
@@ -1361,5 +1541,415 @@ mod tests {
       ),
       "{err}"
     );
+  }
+
+  // ------------------------------------------------------------ AppImage --
+
+  #[test]
+  fn an_appimage_is_told_by_its_runtime_and_the_binary_inside_it() {
+    let binary = Path::new("/tmp/.mount_luthieAbc/usr/bin/luthier-desktop");
+    let appdir = Some(OsStr::new("/tmp/.mount_luthieAbc"));
+    let image = Some(OsStr::new("/home/u/Apps/luthier.AppImage"));
+    assert_eq!(
+      appimage_holding(binary, appdir, image),
+      Some(PathBuf::from("/home/u/Apps/luthier.AppImage"))
+    );
+  }
+
+  #[test]
+  fn a_program_outside_the_mount_is_not_taken_for_the_appimage() {
+    // Started from a terminal the AppImage opened: the variables are
+    // inherited, the binary is somewhere else.
+    let binary = Path::new("/home/u/.local/bin/luthier-desktop");
+    assert_eq!(
+      appimage_holding(
+        binary,
+        Some(OsStr::new("/tmp/.mount_luthieAbc")),
+        Some(OsStr::new("/home/u/Apps/luthier.AppImage"))
+      ),
+      None
+    );
+  }
+
+  #[test]
+  fn an_appimage_needs_both_variables_and_both_absolute() {
+    let binary = Path::new("/tmp/.mount_x/usr/bin/luthier-desktop");
+    let appdir = Some(OsStr::new("/tmp/.mount_x"));
+    let image = Some(OsStr::new("/home/u/luthier.AppImage"));
+    assert_eq!(appimage_holding(binary, None, image), None);
+    assert_eq!(appimage_holding(binary, appdir, None), None);
+    // An empty APPDIR would hold every path there is.
+    assert_eq!(appimage_holding(binary, Some(OsStr::new("")), image), None);
+    assert_eq!(
+      appimage_holding(binary, appdir, Some(OsStr::new("luthier.AppImage"))),
+      None
+    );
+    assert_eq!(
+      appimage_holding(
+        Path::new("usr/bin/luthier-desktop"),
+        Some(OsStr::new("usr")),
+        image
+      ),
+      None
+    );
+  }
+
+  #[test]
+  fn the_desktop_app_in_its_appimage_is_updated_by_the_app() {
+    let image = PathBuf::from("/home/u/Apps/luthier.AppImage");
+    let installation = classify(
+      Path::new("/tmp/.mount_x/usr/bin/luthier-desktop"),
+      Program::DesktopApp,
+      Some(image.clone()),
+      false,
+      false,
+    );
+    assert_eq!(
+      installation,
+      Installation::AppImage {
+        image: image.clone()
+      }
+    );
+    assert_eq!(installation.updated_by(), UpdatedBy::DesktopApp);
+    assert_eq!(installation.replaced_in_place(), Some(image.as_path()));
+  }
+
+  #[test]
+  fn an_appimage_around_the_command_line_is_not_one_a_release_publishes() {
+    let image = PathBuf::from("/home/u/Apps/luthier-cli.AppImage");
+    let installation = classify(
+      Path::new("/tmp/.mount_x/usr/bin/luthier"),
+      Program::CommandLine,
+      Some(image.clone()),
+      false,
+      false,
+    );
+    assert_eq!(
+      installation,
+      Installation::Unpublished {
+        binary: image.clone()
+      }
+    );
+    assert_eq!(installation.updated_by(), UpdatedBy::WhatInstalledIt);
+    assert_eq!(installation.replaced_in_place(), None);
+  }
+
+  #[test]
+  fn the_desktop_app_is_told_by_its_own_packages() {
+    let bin = Path::new("/usr/bin/luthier-desktop");
+    assert_eq!(desktop_app(bin, true, false), Installation::Deb);
+    assert_eq!(desktop_app(bin, false, true), Installation::Rpm);
+    assert_eq!(
+      desktop_app(
+        Path::new("/nix/store/abc-luthier-desktop-0.9.0/bin/luthier-desktop"),
+        false,
+        false
+      ),
+      Installation::Nix
+    );
+    assert_eq!(
+      desktop_app(bin, false, false),
+      Installation::ForeignPackage {
+        binary: bin.to_path_buf()
+      }
+    );
+    // A packaged app moves with the command line, which a terminal updates.
+    assert_eq!(Installation::Deb.updated_by(), UpdatedBy::UpgradeSelf);
+    assert_eq!(Installation::Rpm.updated_by(), UpdatedBy::UpgradeSelf);
+  }
+
+  #[test]
+  fn a_desktop_app_built_from_source_is_left_to_its_builder() {
+    let binary = PathBuf::from("/home/u/src/luthier/target/release/luthier-desktop");
+    let installation = desktop_app(&binary, false, false);
+    assert_eq!(
+      installation,
+      Installation::Unpublished {
+        binary: binary.clone()
+      }
+    );
+    assert_eq!(installation.updated_by(), UpdatedBy::WhatInstalledIt);
+    // Never the command line's tarball over it.
+    let err = plan(
+      &release("v0.9.0"),
+      &v("0.8.0"),
+      installation,
+      &host(false, false),
+    )
+    .unwrap_err();
+    assert!(
+      matches!(
+        err,
+        Error::SelfUpdate(SelfUpdateError::Unpublished { binary: ref b }) if *b == binary
+      ),
+      "{err}"
+    );
+  }
+
+  #[test]
+  fn a_standalone_command_line_is_replaced_where_it_is() {
+    let binary = PathBuf::from("/home/u/.local/bin/luthier");
+    let installation = Installation::Standalone {
+      binary: binary.clone(),
+    };
+    assert_eq!(installation.updated_by(), UpdatedBy::UpgradeSelf);
+    assert_eq!(installation.replaced_in_place(), Some(binary.as_path()));
+    assert_eq!(Installation::Deb.replaced_in_place(), None);
+  }
+
+  /// An AppImage holding `body` as a shell script, in `dir`.
+  fn appimage(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("luthier.AppImage");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+  }
+
+  #[test]
+  fn an_appimage_is_replaced_by_the_published_appimage_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = appimage(dir.path(), "echo old");
+    let with_app = Host {
+      desktop_app: true,
+      ..host(false, false)
+    };
+
+    let plan = plan(
+      &release("v0.9.0"),
+      &v("0.8.0"),
+      Installation::AppImage {
+        image: image.clone(),
+      },
+      &with_app,
+    )
+    .unwrap();
+    assert_eq!(
+      plan.asset.as_ref().unwrap().name,
+      "luthier-desktop-x86_64-linux.AppImage"
+    );
+    assert_eq!(
+      plan.replaces,
+      [Replacement {
+        from: "luthier-desktop-x86_64-linux.AppImage".into(),
+        path: image
+      }]
+    );
+    // No package manager, and no package beside it.
+    assert!(plan.package.is_none());
+    assert!(plan.also.is_empty());
+  }
+
+  #[test]
+  fn a_release_without_the_appimage_says_which_file_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut release = release("v0.9.0");
+    release
+      .assets
+      .retain(|asset| !asset.name.ends_with(".AppImage"));
+
+    let err = plan(
+      &release,
+      &v("0.8.0"),
+      Installation::AppImage {
+        image: appimage(dir.path(), "echo old"),
+      },
+      &host(false, false),
+    )
+    .unwrap_err();
+    assert!(
+      matches!(
+        err,
+        Error::SelfUpdate(SelfUpdateError::NoAsset { ref name, .. })
+          if name == "luthier-desktop-x86_64-linux.AppImage"
+      ),
+      "{err}"
+    );
+  }
+
+  #[test]
+  fn an_appimage_in_a_directory_it_cannot_write_is_refused_up_front() {
+    use std::os::unix::fs::PermissionsExt;
+    if is_root() {
+      return; // root writes anywhere
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let apps = dir.path().join("Apps");
+    std::fs::create_dir(&apps).unwrap();
+    let image = appimage(&apps, "echo old");
+    std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let err = plan(
+      &release("v0.9.0"),
+      &v("0.8.0"),
+      Installation::AppImage { image },
+      &host(false, false),
+    )
+    .unwrap_err();
+    std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+      matches!(err, Error::SelfUpdate(SelfUpdateError::NotWritable { ref dir }) if *dir == apps),
+      "{err}"
+    );
+  }
+
+  #[test]
+  fn a_new_appimage_is_asked_its_version_unpacked_by_its_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let timeout = Duration::from_secs(10);
+    let check = VersionCheck::of(&Installation::AppImage {
+      image: PathBuf::from("/x.AppImage"),
+    });
+    // Answers only when asked the way that needs no FUSE.
+    let good = appimage(
+      dir.path(),
+      r#"[ "$*" = "--appimage-extract-and-run --version" ] && echo 'luthier-desktop 0.5.0'"#,
+    );
+    check_runs(&good, &check, &v("0.5.0"), timeout).unwrap();
+    // The command line is not the desktop app, at whatever version.
+    let command_line = appimage(dir.path(), "echo 'luthier 0.5.0'");
+    let err = check_runs(&command_line, &check, &v("0.5.0"), timeout).unwrap_err();
+    assert!(err.to_string().contains("luthier-desktop 0.5.0"), "{err}");
+  }
+
+  /// The release `version` publishing `appimage` as this machine's
+  /// AppImage, over `file://`, with its real SHA-256.
+  fn release_of_appimage(version: &str, appimage: &Path) -> Release {
+    let asset = format!("luthier-desktop-{}-linux.AppImage", std::env::consts::ARCH);
+    let json = format!(
+      r#"{{ "tag_name": "v{version}", "assets": [ {{ "name": "{asset}",
+         "browser_download_url": "{}", "size": {}, "digest": "sha256:{}" }} ] }}"#,
+      Url::from_file_path(appimage).unwrap(),
+      std::fs::metadata(appimage).unwrap().len(),
+      fsutil::hash_file(appimage).unwrap()
+    );
+    parse_release(json.as_bytes()).unwrap()
+  }
+
+  fn this_machine(desktop_app: bool) -> Host {
+    Host {
+      arch: std::env::consts::ARCH.into(),
+      desktop_app,
+      ..host(false, false)
+    }
+  }
+
+  /// What is in `dir`, by name.
+  fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+      .collect();
+    names.sort();
+    names
+  }
+
+  #[tokio::test]
+  async fn an_appimage_update_puts_the_new_image_where_the_old_one_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let published = tempfile::tempdir().unwrap();
+    let new = appimage(published.path(), "echo 'luthier-desktop 99.0.0'");
+    let apps = tempfile::tempdir().unwrap();
+    let image = appimage(apps.path(), "echo 'luthier-desktop 0.8.0'");
+    let cache = tempfile::tempdir().unwrap();
+
+    let plan = plan(
+      &release_of_appimage("99.0.0", &new),
+      &v("0.8.0"),
+      Installation::AppImage {
+        image: image.clone(),
+      },
+      &this_machine(true),
+    )
+    .unwrap();
+    apply(
+      &plan,
+      &Downloader::new(cache.path()),
+      cache.path(),
+      &mut crate::download::NoProgress,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(std::fs::read(&image).unwrap(), std::fs::read(&new).unwrap());
+    let mode = std::fs::metadata(&image).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+    // Nothing staged is left beside it.
+    assert_eq!(names_in(apps.path()), ["luthier.AppImage"]);
+  }
+
+  #[tokio::test]
+  async fn an_appimage_that_does_not_run_leaves_the_old_one_and_nothing_else() {
+    let published = tempfile::tempdir().unwrap();
+    // Says another version than its release.
+    let new = appimage(published.path(), "echo 'luthier-desktop 98.0.0'");
+    let apps = tempfile::tempdir().unwrap();
+    let image = appimage(apps.path(), "echo 'luthier-desktop 0.8.0'");
+    let before = std::fs::read(&image).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    let plan = plan(
+      &release_of_appimage("99.0.0", &new),
+      &v("0.8.0"),
+      Installation::AppImage {
+        image: image.clone(),
+      },
+      &this_machine(false),
+    )
+    .unwrap();
+    let err = apply(
+      &plan,
+      &Downloader::new(cache.path()),
+      cache.path(),
+      &mut crate::download::NoProgress,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+      matches!(err, Error::SelfUpdate(SelfUpdateError::NotRunnable(_))),
+      "{err}"
+    );
+    assert_eq!(std::fs::read(&image).unwrap(), before);
+    assert_eq!(names_in(apps.path()), ["luthier.AppImage"]);
+  }
+
+  #[tokio::test]
+  async fn an_appimage_download_that_is_not_the_published_one_changes_nothing() {
+    let published = tempfile::tempdir().unwrap();
+    let new = appimage(published.path(), "echo 'luthier-desktop 99.0.0'");
+    let release = release_of_appimage("99.0.0", &new);
+    // Changed after GitHub took its digest.
+    std::fs::write(&new, "#!/bin/sh\necho 'luthier-desktop 99.0.1'\n").unwrap();
+    let apps = tempfile::tempdir().unwrap();
+    let image = appimage(apps.path(), "echo 'luthier-desktop 0.8.0'");
+    let before = std::fs::read(&image).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    let plan = plan(
+      &release,
+      &v("0.8.0"),
+      Installation::AppImage {
+        image: image.clone(),
+      },
+      &this_machine(false),
+    )
+    .unwrap();
+    let err = apply(
+      &plan,
+      &Downloader::new(cache.path()),
+      cache.path(),
+      &mut crate::download::NoProgress,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(
+      err.exit_code(),
+      crate::error::ExitCode::VerificationFailed,
+      "{err}"
+    );
+    assert_eq!(std::fs::read(&image).unwrap(), before);
+    assert_eq!(names_in(apps.path()), ["luthier.AppImage"]);
   }
 }

@@ -12,7 +12,7 @@ use luthier_core::api::{
 };
 use luthier_core::registry::RefreshOutcome;
 use luthier_core::scan::{DetectedPlugin, PluginStatus};
-use luthier_core::selfupdate::{NewerLuthier, SelfUpdatePlan};
+use luthier_core::selfupdate::{NewerLuthier, SelfUpdatePlan, UpdatedBy};
 use serde::Serialize;
 use std::io::Write;
 
@@ -1060,10 +1060,10 @@ impl Reporter {
   /// After `update` and `outdated`. A status line, so `--json` keeps its
   /// one document and `--quiet` its silence.
   pub fn newer_luthier(&self, newer: &NewerLuthier) {
-    let how = if newer.updates_itself {
-      "Run `luthier upgrade --self` to upgrade."
-    } else {
-      "Update it with the package manager that installed it."
+    let how = match newer.updated_by {
+      UpdatedBy::UpgradeSelf => "Run `luthier upgrade --self` to upgrade.",
+      UpdatedBy::DesktopApp => "Upgrade it from the desktop app's window.",
+      UpdatedBy::WhatInstalledIt => "Update it with the package manager that installed it.",
     };
     self.note(format!(
       "\nLuthier {} is out (this is {}). {how}",

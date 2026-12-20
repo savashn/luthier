@@ -289,6 +289,9 @@ pub enum SelfUpdateError {
   )]
   InstalledByPackageManager { binary: PathBuf },
 
+  #[error("{} is not a build a Luthier release publishes, so no release can replace it", binary.display())]
+  Unpublished { binary: PathBuf },
+
   #[error("{} is outside --root {}", binary.display(), root.display())]
   OutsideRoot { binary: PathBuf, root: PathBuf },
 
@@ -342,6 +345,11 @@ impl SelfUpdateError {
       SelfUpdateError::InstalledByPackageManager { .. } => Some(
         "Update it with the package manager that installed it. Replacing its file \
          would leave that package manager's records wrong."
+          .into(),
+      ),
+      SelfUpdateError::Unpublished { .. } => Some(
+        "Update it the way it was installed: build it again from source, or install \
+         a release from https://github.com/savashn/luthier/releases/latest."
           .into(),
       ),
       SelfUpdateError::OutsideRoot { .. } => Some(

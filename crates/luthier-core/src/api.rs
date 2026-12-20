@@ -210,6 +210,8 @@ pub struct Session {
   keep_going: bool,
   /// Where the latest Luthier release is described.
   releases_api: url::Url,
+  /// Which program the session serves ([`Session::program`]).
+  program: selfupdate::Program,
   /// The merged index, built at most once per session.
   ///
   /// `install` alone used to ask for it three times — once to report
@@ -273,6 +275,7 @@ impl Session {
       offline: false,
       keep_going: false,
       releases_api: url::Url::parse(selfupdate::RELEASES_API).expect("the releases API is a URL"),
+      program: selfupdate::Program::CommandLine,
       index: std::sync::OnceLock::new(),
       detected_externals: std::sync::OnceLock::new(),
       detected_engines: std::sync::OnceLock::new(),
@@ -3103,6 +3106,15 @@ impl Session {
 
   // ---------------------------------------------------------- self-update --
 
+  /// Which of Luthier's programs this session runs in; the command line
+  /// unless a front end says otherwise. It decides what updating Luthier
+  /// replaces: the desktop app's own AppImage, never the command line's
+  /// tarball.
+  pub fn program(mut self, program: selfupdate::Program) -> Self {
+    self.program = program;
+    self
+  }
+
   /// Asks `url` for the latest release instead of GitHub; the suite's
   /// `file://` one, so no test depends on the network.
   pub fn releases_api(mut self, url: &str) -> Result<Self> {
@@ -3136,10 +3148,8 @@ impl Session {
       return None;
     }
     let binary = selfupdate::running_binary().ok()?;
-    let installation = selfupdate::Installation::of(&binary);
-    if installation == selfupdate::Installation::Nix
-      || self.outside_root(&binary, &installation).is_some()
-    {
+    let installation = selfupdate::Installation::of(&binary, self.program);
+    if installation == selfupdate::Installation::Nix || self.outside_root(&installation).is_some() {
       return None;
     }
     let release = match tokio::time::timeout(NOTICE_TIMEOUT, self.latest_release()).await {
@@ -3157,7 +3167,7 @@ impl Session {
     (release.version > current).then(|| selfupdate::NewerLuthier {
       current,
       latest: release.version,
-      updates_itself: installation.updates_itself(),
+      updated_by: installation.updated_by(),
     })
   }
 
@@ -3172,12 +3182,15 @@ impl Session {
     release: &selfupdate::Release,
   ) -> Result<selfupdate::SelfUpdatePlan> {
     let binary = selfupdate::running_binary()?;
-    let installation = selfupdate::Installation::of(&binary);
+    let installation = selfupdate::Installation::of(&binary, self.program);
     let current = selfupdate::this_version();
     // Already the latest is an answer wherever the binary is.
     if release.version > current
-      && let Some(root) = self.outside_root(&binary, &installation)
+      && let Some(root) = self.outside_root(&installation)
     {
+      let binary = installation
+        .replaced_in_place()
+        .map_or(binary, Path::to_path_buf);
       return Err(Error::SelfUpdate(
         crate::error::SelfUpdateError::OutsideRoot { binary, root },
       ));
@@ -3190,18 +3203,15 @@ impl Session {
     )
   }
 
-  /// The `--root` directory, when `binary` is outside it: only a standalone
-  /// binary inside the root may be replaced, because a package install
-  /// writes system directories.
-  fn outside_root(
-    &self,
-    binary: &Path,
-    installation: &selfupdate::Installation,
-  ) -> Option<PathBuf> {
+  /// The `--root` directory, when what an update would replace is outside
+  /// it: only a standalone binary or an AppImage inside the root may be
+  /// replaced, because a package install writes system directories.
+  fn outside_root(&self, installation: &selfupdate::Installation) -> Option<PathBuf> {
     let root = self.layout.root()?;
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let inside = matches!(installation, selfupdate::Installation::Standalone { .. })
-      && binary.starts_with(&root);
+    let inside = installation
+      .replaced_in_place()
+      .is_some_and(|file| file.starts_with(&root));
     (!inside).then_some(root)
   }
 
