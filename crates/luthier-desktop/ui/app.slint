@@ -388,8 +388,11 @@ export component AppWindow inherits Window {
             if root.page == Page.settings && !root.help-open && !event.modifiers.control && event.text != Key.F1 {
                 return reject;
             }
+            // Plain keys only, from here to the Ctrl block: a letter held
+            // with Ctrl is that block's, or Ctrl+U would upgrade the
+            // selected package and Ctrl+1 tick a format.
             // Upgrading and tidying, from the list or the details.
-            if !root.help-open && root.area != Area.search && !root.job-running {
+            if !event.modifiers.control && !root.help-open && root.area != Area.search && !root.job-running {
                 if event.text == "U" { root.upgrade-requested(true); return accept; }
                 if event.text == "u" && root.page == Page.updates && root.has-detail {
                     root.upgrade-requested(false);
@@ -401,14 +404,14 @@ export component AppWindow inherits Window {
                 }
             }
             // Acting on the selected package, from the list or its details.
-            if !root.help-open && root.area != Area.search && root.has-detail && !root.job-running {
+            if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail && !root.job-running {
                 if event.text == "i" { root.install-requested(); return accept; }
                 if (event.text == "x" || event.text == Key.Delete) && root.detail-installed {
                     root.remove-requested();
                     return accept;
                 }
             }
-            if !root.help-open && root.area == Area.detail {
+            if !event.modifiers.control && !root.help-open && root.area == Area.detail {
                 if event.text == "1" { root.toggle-tick("clap"); return accept; }
                 if event.text == "2" { root.toggle-tick("vst3"); return accept; }
                 if event.text == "3" { root.toggle-tick("lv2"); return accept; }

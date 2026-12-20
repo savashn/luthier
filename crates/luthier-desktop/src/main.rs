@@ -1577,6 +1577,79 @@ mod tests {
   }
 
   #[test]
+  fn ctrl_u_on_the_updates_page_upgrades_luthier_not_the_selected_package() {
+    let ui = window(960);
+    rows(&ui, 2);
+    ctrl(&ui, "3");
+    assert_eq!(ui.get_page(), Page::Updates);
+    assert_eq!(ui.get_area(), Area::List);
+    ui.set_has_detail(true);
+    ui.set_luthier_upgradable(true);
+    let luthier = counter();
+    ui.on_luthier_upgrade_requested({
+      let luthier = luthier.clone();
+      move || luthier.set(luthier.get() + 1)
+    });
+    let packages = counter();
+    ui.on_upgrade_requested({
+      let packages = packages.clone();
+      move |_| packages.set(packages.get() + 1)
+    });
+
+    ctrl(&ui, "u");
+    assert_eq!(luthier.get(), 1);
+    assert_eq!(packages.get(), 0, "Ctrl+U is not u");
+    // u alone is still the selected package's.
+    send(&ui, "u");
+    assert_eq!(packages.get(), 1);
+  }
+
+  #[test]
+  fn ctrl_and_a_number_in_the_details_changes_page_and_ticks_nothing() {
+    let ui = window(960);
+    rows(&ui, 1);
+    ui.set_offers_clap(true);
+    ui.set_tick_clap(true);
+    let ticks = counter();
+    ui.on_ticks_changed({
+      let ticks = ticks.clone();
+      move || ticks.set(ticks.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+
+    ctrl(&ui, "2");
+    assert_eq!(ui.get_page(), Page::Installed);
+    assert!(ui.get_tick_clap());
+    assert_eq!(ticks.get(), 0);
+  }
+
+  #[test]
+  fn ctrl_i_and_ctrl_x_leave_the_selected_package_alone() {
+    let ui = window(960);
+    rows(&ui, 1);
+    ui.set_detail_installed(true);
+    let asked = counter();
+    ui.on_install_requested({
+      let asked = asked.clone();
+      move || asked.set(asked.get() + 1)
+    });
+    ui.on_remove_requested({
+      let asked = asked.clone();
+      move || asked.set(asked.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    assert_eq!(ui.get_area(), Area::List);
+    ctrl(&ui, "i");
+    ctrl(&ui, "x");
+    assert_eq!(asked.get(), 0);
+    send(&ui, "i");
+    send(&ui, "x");
+    assert_eq!(asked.get(), 2, "i and x alone still ask");
+  }
+
+  #[test]
   fn ctrl_u_from_the_search_field_still_asks() {
     let ui = window(960);
     let asked = counter();

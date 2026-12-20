@@ -39,6 +39,13 @@ about.
 - The Home Manager module refuses a platform other than Linux with an
   assertion that names it, rather than with a missing package.
 
+### Fixed
+
+- In the desktop app, a key held with Ctrl is a Ctrl shortcut wherever the
+  window is: in a package's details `Ctrl+1` to `Ctrl+3` ticked a format
+  instead of changing the page, and `Ctrl+I` and `Ctrl+X` asked to install
+  or remove the package.
+
 ## [0.9.0] — 2026-12-19
 
 ### Changed
