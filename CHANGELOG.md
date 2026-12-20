@@ -35,6 +35,8 @@ about.
   `nix build github:savashn/luthier` builds, so a binary cache of those
   builds serves it too. A `package` of your own still goes into the desktop
   app.
+- The Home Manager module refuses a platform other than Linux with an
+  assertion that names it, rather than with a missing package.
 
 ## [0.9.0] — 2026-12-19
 

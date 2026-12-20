@@ -585,6 +585,12 @@ in
   };
 
   config = mkIf cfg.enable {
+    # Luthier installs Linux plugins, and applies through a systemd user
+    # service: said here rather than as a missing package or attribute.
+    assertions = [
+      (lib.hm.assertions.assertPlatform "programs.luthier" pkgs lib.platforms.linux)
+    ];
+
     # The desktop app carries the command line, so it replaces it here
     # rather than colliding with it.
     home.packages = [ (if cfg.desktop.enable then cfg.desktop.package else cfg.package) ];
