@@ -7,11 +7,13 @@
 # the sandbox is not a reason to skip it.
 {
   lib,
+  stdenv,
   rustPlatform,
   installShellFiles,
   pkg-config,
   aws-lc,
   cacert,
+  versionCheckHook,
 }:
 
 let
@@ -66,8 +68,10 @@ rustPlatform.buildRustPackage {
   ];
 
   # The binary writes its own man page and completions, so they cannot drift
-  # from the arguments it actually accepts.
-  postInstall = ''
+  # from the arguments it actually accepts. Only where the build machine can
+  # run it: a cross build would write empty files and fail, so it goes
+  # without them, as nixpkgs' installShellFiles asks.
+  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
     $out/bin/luthier man > luthier.1
     installManPage luthier.1
     installShellCompletion --cmd luthier \
@@ -75,6 +79,13 @@ rustPlatform.buildRustPackage {
       --zsh <($out/bin/luthier completions zsh) \
       --fish <($out/bin/luthier completions fish)
   '';
+
+  # `luthier --version` prints exactly `luthier <version>`, which
+  # `upgrade --self` reads off every release; this runs the installed
+  # binary, with no environment, and fails the build if the version is not
+  # in what it prints.
+  nativeInstallCheckInputs = [ versionCheckHook ];
+  doInstallCheck = true;
 
   meta = {
     description = "Package manager for Linux audio plugins and sample libraries";

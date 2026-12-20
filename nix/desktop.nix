@@ -17,6 +17,7 @@
   libxi,
   libxrandr,
   libxcb,
+  versionCheckHook,
   luthier,
 }:
 
@@ -79,6 +80,14 @@ let
       install -Dm644 packaging/io.github.savashn.Luthier.svg \
         $out/share/icons/hicolor/scalable/apps/io.github.savashn.Luthier.svg
     '';
+
+    # `luthier-desktop --version` prints exactly `luthier-desktop <version>`,
+    # which the AppImage's self-update reads; it parses its arguments before
+    # opening a window, so this needs no display. Named, since the window
+    # carries no meta of its own.
+    nativeInstallCheckInputs = [ versionCheckHook ];
+    versionCheckProgram = "${placeholder "out"}/bin/luthier-desktop";
+    doInstallCheck = true;
   };
 in
 symlinkJoin {
