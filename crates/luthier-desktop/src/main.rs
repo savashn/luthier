@@ -12,6 +12,7 @@ use luthier_core::api::{
 };
 use luthier_core::formats::Ticked;
 use luthier_core::layout::LocationKind;
+use luthier_core::selfupdate::{NewerLuthier, SelfUpdatePlan, UpdatedBy};
 use luthier_manifest::Format;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::collections::BTreeSet;
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use worker::{Action, Answer, Options, Request};
+use worker::{Action, Answer, Options, PlanSummary, Request};
 
 slint::include_modules!();
 
@@ -77,13 +78,18 @@ struct Selected {
   is_installed: bool,
 }
 
-/// An install or removal shown for confirmation, run once confirmed.
+/// What a confirmation shows, run once confirmed.
 #[derive(Debug, Clone)]
-struct Pending {
-  action: Action,
-  id: String,
-  name: String,
-  formats: Option<BTreeSet<Format>>,
+enum Pending {
+  /// An install, removal or upgrade of packages.
+  Packages {
+    action: Action,
+    id: String,
+    name: String,
+    formats: Option<BTreeSet<Format>>,
+  },
+  /// Upgrading Luthier itself, as the plan shown.
+  Luthier(Box<SelfUpdatePlan>),
 }
 
 /// What the window needs to ask and to judge answers, shared with the
@@ -108,7 +114,11 @@ impl Front {
   fn send(&self, request: Request) {
     let worker = match request {
       Request::Info { .. } | Request::Image { .. } => &self.details,
-      Request::Plan { .. } | Request::Run { .. } => &self.jobs,
+      Request::Plan { .. }
+      | Request::Run { .. }
+      | Request::NewerLuthier
+      | Request::PlanLuthier { .. }
+      | Request::UpgradeLuthier { .. } => &self.jobs,
       _ => &self.lists,
     };
     let _ = worker.send(request);
@@ -345,20 +355,33 @@ fn main() -> Result<(), slint::PlatformError> {
       };
       ui.set_job_running(true);
       ui.set_job_progress(-1.0);
-      ui.set_job_label(
-        match pending.action {
-          Action::Install => format!("Installing {}…", pending.name),
-          Action::Remove => format!("Removing {}…", pending.name),
-          Action::Upgrade => format!("Upgrading {}…", pending.name),
-          Action::Autoremove => "Removing what nothing needs…".to_owned(),
+      match pending {
+        Pending::Packages {
+          action,
+          id,
+          name,
+          formats,
+        } => {
+          ui.set_job_label(
+            match action {
+              Action::Install => format!("Installing {name}…"),
+              Action::Remove => format!("Removing {name}…"),
+              Action::Upgrade => format!("Upgrading {name}…"),
+              Action::Autoremove => "Removing what nothing needs…".to_owned(),
+            }
+            .into(),
+          );
+          front.send(Request::Run {
+            action,
+            id,
+            formats,
+          });
         }
-        .into(),
-      );
-      front.send(Request::Run {
-        action: pending.action,
-        id: pending.id,
-        formats: pending.formats,
-      });
+        Pending::Luthier(plan) => {
+          ui.set_job_label(format!("Upgrading Luthier to {}…", plan.latest).into());
+          front.send(Request::UpgradeLuthier { plan });
+        }
+      }
     }
   });
   ui.on_dialog_dismissed({
@@ -383,6 +406,20 @@ fn main() -> Result<(), slint::PlatformError> {
       front.send(Request::Refresh);
     }
   });
+  ui.on_luthier_upgrade_requested({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move || {
+      let Some(ui) = weak.upgrade() else { return };
+      if ui.get_job_running() {
+        return;
+      }
+      set_status(&ui, &front, "Reading the latest release…");
+      front.send(Request::PlanLuthier {
+        generation: Generations::next(&front.generations.plan),
+      });
+    }
+  });
   ui.on_quit(|| {
     let _ = slint::quit_event_loop();
   });
@@ -390,6 +427,8 @@ fn main() -> Result<(), slint::PlatformError> {
   ui.set_busy(true);
   set_status(&ui, &front, "Checking the package lists…");
   front.send(Request::Startup);
+  // Once a start, as `luthier update` asks once a run.
+  front.send(Request::NewerLuthier);
   request_page(&ui, &front);
 
   ui.run()
@@ -442,7 +481,7 @@ fn ask_plan(
     return;
   }
   if let Ok(mut pending) = front.pending.lock() {
-    *pending = Some(Pending {
+    *pending = Some(Pending::Packages {
       action,
       id: selected.id.clone(),
       name: selected.name.clone(),
@@ -738,44 +777,31 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         .pending
         .lock()
         .ok()
-        .and_then(|p| p.as_ref().map(|p| p.name.clone()))
+        .and_then(|p| match p.as_ref() {
+          Some(Pending::Packages { name, .. }) => Some(name.clone()),
+          _ => None,
+        })
         .unwrap_or_default();
       match plan {
-        Ok(plan) => {
+        Ok(mut plan) => {
           set_status(ui, front, "");
-          let mut lines = plan.lines;
           if plan.nothing_to_do {
-            lines.push("Nothing to do: it is already installed like this.".into());
+            plan
+              .lines
+              .push("Nothing to do: it is already installed like this.".into());
           }
-          ui.set_dialog_title(
-            match action {
-              Action::Install => format!("Install {name}?"),
-              Action::Remove => format!("Remove {name}?"),
-              Action::Upgrade => format!("Upgrade {name}?"),
-              Action::Autoremove => "Remove what nothing needs?".to_owned(),
-            }
-            .into(),
-          );
-          ui.set_dialog_lines(ModelRc::from(Rc::new(VecModel::from(
-            lines
-              .into_iter()
-              .map(SharedString::from)
-              .collect::<Vec<_>>(),
-          ))));
-          ui.set_dialog_refusal(plan.refusal.clone().unwrap_or_default().into());
-          ui.set_dialog_confirm(
-            if plan.refusal.is_some() || plan.nothing_to_do {
-              ""
-            } else {
-              match action {
-                Action::Install => "Install",
-                Action::Remove | Action::Autoremove => "Remove",
-                Action::Upgrade => "Upgrade",
-              }
-            }
-            .into(),
-          );
-          ui.set_dialog_open(true);
+          let title = match action {
+            Action::Install => format!("Install {name}?"),
+            Action::Remove => format!("Remove {name}?"),
+            Action::Upgrade => format!("Upgrade {name}?"),
+            Action::Autoremove => "Remove what nothing needs?".to_owned(),
+          };
+          let confirm = match action {
+            Action::Install => "Install",
+            Action::Remove | Action::Autoremove => "Remove",
+            Action::Upgrade => "Upgrade",
+          };
+          open_dialog(ui, &title, plan, confirm);
         }
         Err(e) => {
           if let Ok(mut pending) = front.pending.lock() {
@@ -783,6 +809,45 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           }
           set_status(ui, front, &e.to_string());
         }
+      }
+    }
+    Answer::LuthierPlan { generation, plan } => {
+      if !Generations::is_current(&front.generations.plan, generation) {
+        return;
+      }
+      match plan {
+        Ok(luthier) => {
+          set_status(ui, front, "");
+          if let Ok(mut pending) = front.pending.lock() {
+            *pending = Some(Pending::Luthier(luthier.plan));
+          }
+          open_dialog(ui, "Upgrade Luthier?", luthier.summary, "Upgrade");
+        }
+        Err(e) => {
+          if let Ok(mut pending) = front.pending.lock() {
+            *pending = None;
+          }
+          set_status(ui, front, &format!("Cannot upgrade Luthier: {e}"));
+        }
+      }
+    }
+    Answer::NewerLuthier(newer) => {
+      if let Some(newer) = newer {
+        let (notice, upgradable) = luthier_notice(&newer);
+        ui.set_luthier_notice(notice.into());
+        ui.set_luthier_upgradable(upgradable);
+      }
+    }
+    Answer::LuthierUpgraded(result) => {
+      ui.set_job_running(false);
+      match result {
+        Ok(version) => {
+          let said = format!("Luthier {version} is installed. It runs from the next start.");
+          ui.set_luthier_notice(said.as_str().into());
+          ui.set_luthier_upgradable(false);
+          set_status(ui, front, &said);
+        }
+        Err(e) => set_status(ui, front, &format!("Upgrading Luthier failed: {e}")),
       }
     }
     Answer::Image { generation, path } => {
@@ -813,6 +878,41 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       request_page(ui, front);
       request_detail(ui, front);
     }
+  }
+}
+
+/// Shows `plan` for confirmation under `title`, offering `confirm` unless it
+/// is refused or there is nothing to do.
+fn open_dialog(ui: &AppWindow, title: &str, plan: PlanSummary, confirm: &str) {
+  ui.set_dialog_title(title.into());
+  ui.set_dialog_lines(ModelRc::from(Rc::new(VecModel::from(
+    plan
+      .lines
+      .into_iter()
+      .map(SharedString::from)
+      .collect::<Vec<_>>(),
+  ))));
+  ui.set_dialog_refusal(plan.refusal.clone().unwrap_or_default().into());
+  let offered = plan.refusal.is_none() && !plan.nothing_to_do;
+  ui.set_dialog_confirm(if offered { confirm } else { "" }.into());
+  ui.set_dialog_open(true);
+}
+
+/// What the window says of a newer Luthier, and whether it offers to
+/// install it: only an AppImage, which the app replaces itself. A package
+/// needs sudo, which asks at a terminal.
+fn luthier_notice(newer: &NewerLuthier) -> (String, bool) {
+  let out = format!(
+    "Luthier {} is out (this is {}).",
+    newer.latest, newer.current
+  );
+  match newer.updated_by {
+    UpdatedBy::DesktopApp => (out, true),
+    UpdatedBy::UpgradeSelf => (
+      format!("{out} Run `luthier upgrade --self` in a terminal to upgrade."),
+      false,
+    ),
+    UpdatedBy::WhatInstalledIt => (format!("{out} Update it the way it was installed."), false),
   }
 }
 
@@ -1414,5 +1514,80 @@ mod tests {
     assert_eq!(accepted.get(), 1);
     send(&ui, Key::Escape);
     assert_eq!(dismissed.get(), 1);
+  }
+
+  fn newer(updated_by: UpdatedBy) -> NewerLuthier {
+    NewerLuthier {
+      current: "0.9.0".parse().unwrap(),
+      latest: "0.9.1".parse().unwrap(),
+      updated_by,
+    }
+  }
+
+  #[test]
+  fn an_appimage_is_offered_the_upgrade_in_the_window() {
+    let (notice, upgradable) = luthier_notice(&newer(UpdatedBy::DesktopApp));
+    assert_eq!(notice, "Luthier 0.9.1 is out (this is 0.9.0).");
+    assert!(upgradable);
+  }
+
+  #[test]
+  fn a_packaged_app_is_sent_to_a_terminal_for_its_upgrade() {
+    let (notice, upgradable) = luthier_notice(&newer(UpdatedBy::UpgradeSelf));
+    assert!(
+      notice.starts_with("Luthier 0.9.1 is out (this is 0.9.0)."),
+      "{notice}"
+    );
+    assert!(
+      notice.contains("`luthier upgrade --self` in a terminal"),
+      "{notice}"
+    );
+    assert!(!upgradable);
+  }
+
+  #[test]
+  fn an_app_installed_otherwise_is_left_to_what_installed_it() {
+    let (notice, upgradable) = luthier_notice(&newer(UpdatedBy::WhatInstalledIt));
+    assert!(notice.contains("the way it was installed"), "{notice}");
+    assert!(!notice.contains("upgrade --self"), "{notice}");
+    assert!(!upgradable);
+  }
+
+  #[test]
+  fn ctrl_u_asks_to_upgrade_luthier_only_when_the_window_can() {
+    let ui = window(960);
+    rows(&ui, 2);
+    let asked = counter();
+    ui.on_luthier_upgrade_requested({
+      let asked = asked.clone();
+      move || asked.set(asked.get() + 1)
+    });
+    ctrl(&ui, "u");
+    assert_eq!(asked.get(), 0, "nothing is out, or it is not an AppImage");
+
+    ui.set_luthier_notice("Luthier 0.9.1 is out (this is 0.9.0).".into());
+    ui.set_luthier_upgradable(true);
+    ctrl(&ui, "u");
+    assert_eq!(asked.get(), 1);
+
+    // Not while something else is being installed.
+    ui.set_job_running(true);
+    ctrl(&ui, "u");
+    assert_eq!(asked.get(), 1);
+  }
+
+  #[test]
+  fn ctrl_u_from_the_search_field_still_asks() {
+    let ui = window(960);
+    let asked = counter();
+    ui.on_luthier_upgrade_requested({
+      let asked = asked.clone();
+      move || asked.set(asked.get() + 1)
+    });
+    ui.set_luthier_upgradable(true);
+    assert_eq!(ui.get_area(), Area::Search);
+    ctrl(&ui, "u");
+    assert_eq!(asked.get(), 1);
+    assert_eq!(ui.get_query(), "", "nothing was typed into the field");
   }
 }

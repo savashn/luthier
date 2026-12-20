@@ -209,6 +209,12 @@ export component AppWindow inherits Window {
     in property <string> dialog-refusal;
     in property <string> dialog-confirm;
 
+    // A newer Luthier: what to say of it, and whether this window can
+    // install it, which only an AppImage's can.
+    in property <string> luthier-notice;
+    in property <bool> luthier-upgradable;
+    callback luthier-upgrade-requested();
+
     // An install or removal under way.
     in property <bool> job-running;
     in property <float> job-progress: -1;
@@ -423,6 +429,10 @@ export component AppWindow inherits Window {
                 if event.text == "4" { root.switch-page(Page.settings); return accept; }
                 if event.text == "r" { root.refresh(); return accept; }
                 if event.text == "q" { root.quit(); return accept; }
+                if event.text == "u" && root.luthier-upgradable && !root.job-running {
+                    root.luthier-upgrade-requested();
+                    return accept;
+                }
                 return reject;
             }
             if event.text == Key.F1 {
@@ -849,6 +859,26 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // A newer Luthier is out.
+            if root.luthier-notice != "": HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 4px;
+                spacing: 12px;
+                Text {
+                    text: root.luthier-notice;
+                    color: Palette.foreground;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                if root.luthier-upgradable: Button {
+                    text: "Upgrade Luthier (Ctrl+U)";
+                    enabled: !root.job-running;
+                    clicked => { root.luthier-upgrade-requested(); }
+                }
+            }
+
             // An install or removal under way: what, and how far.
             if root.job-running: HorizontalLayout {
                 padding-left: 12px;
@@ -983,6 +1013,7 @@ export component AppWindow inherits Window {
                     Shortcut { keys: "Alt+G  Alt+K"; action: "Next category, next kind"; }
                     Shortcut { keys: "Alt+I  Alt+0"; action: "Installed or not; clear filters"; }
                     Shortcut { keys: "Ctrl+R  F5"; action: "Update the package lists"; }
+                    Shortcut { keys: "Ctrl+U"; action: "Upgrade Luthier, when a new one is out"; }
                     Shortcut { keys: "Ctrl+Q"; action: "Quit"; }
                     Shortcut { keys: "F1  ?"; action: "This help (Esc closes)"; }
                 }

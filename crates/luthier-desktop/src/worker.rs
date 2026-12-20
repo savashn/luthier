@@ -17,6 +17,7 @@ use luthier_core::api::{
 };
 use luthier_core::download::Progress;
 use luthier_core::layout::LocationKind;
+use luthier_core::selfupdate::{NewerLuthier, Program, SelfUpdatePlan};
 use luthier_core::{Layout, Result, Session};
 use luthier_manifest::Format;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +85,16 @@ pub enum Request {
     id: String,
     formats: Option<BTreeSet<Format>>,
   },
+  /// Whether a newer Luthier is out, as `luthier update` says after it.
+  NewerLuthier,
+  /// What upgrading Luthier itself would do, for the user to confirm.
+  PlanLuthier {
+    generation: u64,
+  },
+  /// Upgrades Luthier itself, as the plan the user confirmed.
+  UpgradeLuthier {
+    plan: Box<SelfUpdatePlan>,
+  },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +105,13 @@ pub enum Action {
   Upgrade,
   /// What nothing needs any more, as `luthier autoremove`.
   Autoremove,
+}
+
+/// Upgrading Luthier itself: the plan, and how the confirmation shows it.
+#[derive(Debug, Clone)]
+pub struct LuthierPlan {
+  pub summary: PlanSummary,
+  pub plan: Box<SelfUpdatePlan>,
 }
 
 /// A plan, as the confirmation shows it.
@@ -155,6 +173,14 @@ pub enum Answer {
   Done {
     result: Result<String>,
   },
+  /// A newer Luthier, if one is out and the answer came quickly.
+  NewerLuthier(Option<NewerLuthier>),
+  LuthierPlan {
+    generation: u64,
+    plan: Result<LuthierPlan>,
+  },
+  /// Luthier itself was upgraded, to the version given, or why not.
+  LuthierUpgraded(Result<String>),
 }
 
 /// Starts the worker on `receiver`; `deliver` is called on the worker thread with each
@@ -201,6 +227,7 @@ fn run(options: Options, receiver: Receiver<Request>, deliver: impl Fn(Answer) +
 struct Batch {
   startup: bool,
   refresh: bool,
+  newer_luthier: bool,
   list: Option<Request>,
   info: Option<Request>,
   image: Option<Request>,
@@ -222,8 +249,9 @@ impl Batch {
       }
       Request::Info { .. } => self.info = Some(request),
       Request::Image { .. } => self.image = Some(request),
-      Request::Plan { .. } => self.plan = Some(request),
-      Request::Run { .. } => self.runs.push(request),
+      Request::Plan { .. } | Request::PlanLuthier { .. } => self.plan = Some(request),
+      Request::Run { .. } | Request::UpgradeLuthier { .. } => self.runs.push(request),
+      Request::NewerLuthier => self.newer_luthier = true,
     }
   }
 
@@ -268,32 +296,48 @@ impl Batch {
         path: image(options, &id).await,
       });
     }
-    if let Some(Request::Plan {
-      generation,
-      action,
-      id,
-      formats,
-    }) = self.plan
-    {
-      deliver(Answer::Plan {
+    match self.plan {
+      Some(Request::Plan {
+        generation,
+        action,
+        id,
+        formats,
+      }) => deliver(Answer::Plan {
         generation,
         action,
         plan: plan(options, action, &id, formats).await,
-      });
+      }),
+      Some(Request::PlanLuthier { generation }) => deliver(Answer::LuthierPlan {
+        generation,
+        plan: plan_luthier(options).await,
+      }),
+      _ => {}
     }
     for request in self.settings {
       deliver(settings(options, request));
     }
     for request in self.runs {
-      if let Request::Run {
-        action,
-        id,
-        formats,
-      } = request
-      {
-        let result = execute(options, action, &id, formats, deliver).await;
-        deliver(Answer::Done { result });
+      match request {
+        Request::Run {
+          action,
+          id,
+          formats,
+        } => {
+          let result = execute(options, action, &id, formats, deliver).await;
+          deliver(Answer::Done { result });
+        }
+        Request::UpgradeLuthier { plan } => {
+          deliver(Answer::LuthierUpgraded(
+            upgrade_luthier(options, &plan, deliver).await,
+          ));
+        }
+        _ => {}
       }
+    }
+    // Last: it waits on GitHub for a few seconds at most, and nothing
+    // queued behind it should.
+    if self.newer_luthier {
+      deliver(Answer::NewerLuthier(newer_luthier(options).await));
     }
   }
 }
@@ -534,6 +578,77 @@ async fn execute(
   }
 }
 
+/// A newer Luthier than this one, as `luthier update` tells of it: never an
+/// error, never more than a few seconds' wait, and nothing offline.
+async fn newer_luthier(options: &Options) -> Option<NewerLuthier> {
+  session(options).ok()?.newer_luthier().await
+}
+
+/// What upgrading Luthier would do here, with the latest release read now.
+async fn plan_luthier(options: &Options) -> Result<LuthierPlan> {
+  let session = session(options)?;
+  let release = session.latest_release().await?;
+  let plan = session.plan_self_update(&release)?;
+  Ok(LuthierPlan {
+    summary: luthier_summary(&plan),
+    plan: Box::new(plan),
+  })
+}
+
+/// A plan to upgrade Luthier as lines for the confirmation. A window can
+/// carry out only an AppImage's: a package goes through sudo, which asks for
+/// a password at a terminal.
+pub fn luthier_summary(plan: &SelfUpdatePlan) -> PlanSummary {
+  if plan.is_current() {
+    return PlanSummary {
+      lines: vec![format!("Luthier {} is the latest release.", plan.current)],
+      refusal: None,
+      nothing_to_do: true,
+    };
+  }
+  let mut lines = vec![format!("Luthier {} → {}", plan.current, plan.latest)];
+  if let Some(asset) = &plan.asset {
+    lines.push(format!(
+      "Downloads {} ({}), checked against the SHA-256 GitHub publishes for it.",
+      asset.name,
+      human_bytes(asset.size)
+    ));
+  }
+  let refusal = if plan.package.is_some() {
+    Some(
+      "Run `luthier upgrade --self` in a terminal: installing a package asks for your \
+       password there."
+        .to_owned(),
+    )
+  } else {
+    for replacement in &plan.replaces {
+      lines.push(format!(
+        "Tries the new app, then replaces {}.",
+        replacement.path.display()
+      ));
+    }
+    lines.push("The new version runs from the next start.".into());
+    None
+  };
+  PlanSummary {
+    lines,
+    refusal,
+    nothing_to_do: false,
+  }
+}
+
+/// Carries out the plan the user confirmed, not one worked out afresh.
+async fn upgrade_luthier(
+  options: &Options,
+  plan: &SelfUpdatePlan,
+  deliver: &(impl Fn(Answer) + Sync),
+) -> Result<String> {
+  let session = session(options)?;
+  let mut progress = Reporter::new(deliver);
+  session.self_update(plan, &mut progress).await?;
+  Ok(plan.latest.to_string())
+}
+
 /// Download progress, passed to the window at most ten times a second.
 struct Reporter<'a, D: Fn(Answer) + Sync> {
   deliver: &'a D,
@@ -644,13 +759,18 @@ fn settings(options: &Options, request: Request) -> Answer {
   }
 }
 
-/// A session as `luthier` opens one for the same flags.
+/// A session as `luthier` opens one for the same flags, serving the desktop
+/// app: what updating Luthier replaces is this app.
 fn session(options: &Options) -> Result<Session> {
   let layout = match &options.root {
     Some(root) => Layout::rooted_seeing_the_machine(root),
     None => Layout::from_env()?,
   };
-  Ok(Session::open(layout, options.registry_path.as_deref())?.offline(options.offline))
+  Ok(
+    Session::open(layout, options.registry_path.as_deref())?
+      .offline(options.offline)
+      .program(Program::DesktopApp),
+  )
 }
 
 async fn startup(options: &Options) -> Answer {
@@ -873,5 +993,135 @@ mod tests {
       batch.list,
       Some(Request::Installed { generation: 6 })
     ));
+  }
+
+  /// A plan to upgrade from 0.9.0 to 0.9.1, the way `installation` came.
+  fn luthier_plan(installation: luthier_core::selfupdate::Installation) -> SelfUpdatePlan {
+    use luthier_core::selfupdate::{Asset, PackageInstall, Replacement};
+    let image = std::path::Path::new("/home/u/Apps/luthier.AppImage");
+    let packaged = matches!(
+      installation,
+      luthier_core::selfupdate::Installation::Deb | luthier_core::selfupdate::Installation::Rpm
+    );
+    SelfUpdatePlan {
+      current: "0.9.0".parse().unwrap(),
+      latest: "0.9.1".parse().unwrap(),
+      installation,
+      asset: Some(Asset {
+        name: "luthier-desktop-x86_64-linux.AppImage".into(),
+        url: "https://example.invalid/a".parse().unwrap(),
+        size: 3 * 1024 * 1024,
+        sha256: None,
+      }),
+      replaces: if packaged {
+        Vec::new()
+      } else {
+        vec![Replacement {
+          from: "luthier-desktop-x86_64-linux.AppImage".into(),
+          path: image.to_path_buf(),
+        }]
+      },
+      package: packaged.then(|| PackageInstall {
+        sudo: true,
+        manager: vec!["apt-get".into(), "install".into(), "-y".into()],
+      }),
+      also: Vec::new(),
+    }
+  }
+
+  #[test]
+  fn an_appimage_upgrade_is_shown_with_what_it_downloads_and_replaces() {
+    let plan = luthier_plan(luthier_core::selfupdate::Installation::AppImage {
+      image: "/home/u/Apps/luthier.AppImage".into(),
+    });
+    let summary = luthier_summary(&plan);
+    assert_eq!(summary.refusal, None);
+    assert!(!summary.nothing_to_do);
+    assert_eq!(summary.lines[0], "Luthier 0.9.0 → 0.9.1");
+    assert!(
+      summary.lines[1].contains("luthier-desktop-x86_64-linux.AppImage (3.0 MiB)"),
+      "{:?}",
+      summary.lines
+    );
+    assert!(
+      summary
+        .lines
+        .iter()
+        .any(|line| line.contains("replaces /home/u/Apps/luthier.AppImage")),
+      "{:?}",
+      summary.lines
+    );
+  }
+
+  #[test]
+  fn a_packaged_upgrade_is_refused_in_the_window_and_sent_to_a_terminal() {
+    let summary = luthier_summary(&luthier_plan(luthier_core::selfupdate::Installation::Deb));
+    let refusal = summary.refusal.expect("a window cannot ask for a password");
+    assert!(refusal.contains("luthier upgrade --self"), "{refusal}");
+  }
+
+  #[test]
+  fn the_latest_release_is_nothing_to_do() {
+    let mut plan = luthier_plan(luthier_core::selfupdate::Installation::AppImage {
+      image: "/home/u/Apps/luthier.AppImage".into(),
+    });
+    plan.latest = plan.current.clone();
+    let summary = luthier_summary(&plan);
+    assert!(summary.nothing_to_do);
+    assert_eq!(summary.refusal, None);
+    assert_eq!(summary.lines, ["Luthier 0.9.0 is the latest release."]);
+  }
+
+  #[test]
+  fn offline_no_newer_luthier_is_told_of() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(options(root.path()), vec![Request::NewerLuthier]);
+    assert!(
+      answers
+        .iter()
+        .any(|a| matches!(a, Answer::NewerLuthier(None))),
+      "{answers:?}"
+    );
+  }
+
+  #[test]
+  fn an_upgrade_of_luthier_that_cannot_be_planned_is_an_answer_not_a_hang() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(
+      options(root.path()),
+      vec![Request::PlanLuthier { generation: 4 }],
+    );
+    assert!(
+      answers.iter().any(|a| matches!(
+        a,
+        Answer::LuthierPlan {
+          generation: 4,
+          plan: Err(_)
+        }
+      )),
+      "{answers:?}"
+    );
+  }
+
+  #[test]
+  fn a_luthier_plan_replaces_a_queued_package_plan_and_an_upgrade_is_never_dropped() {
+    let mut batch = Batch::default();
+    batch.add(Request::Plan {
+      generation: 1,
+      action: Action::Install,
+      id: "x".into(),
+      formats: None,
+    });
+    batch.add(Request::PlanLuthier { generation: 2 });
+    assert!(matches!(
+      batch.plan,
+      Some(Request::PlanLuthier { generation: 2 })
+    ));
+    let plan = Box::new(luthier_plan(luthier_core::selfupdate::Installation::Deb));
+    batch.add(Request::UpgradeLuthier { plan: plan.clone() });
+    batch.add(Request::UpgradeLuthier { plan });
+    assert_eq!(batch.runs.len(), 2);
+    batch.add(Request::NewerLuthier);
+    assert!(batch.newer_luthier);
   }
 }
