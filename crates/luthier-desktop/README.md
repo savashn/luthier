@@ -64,6 +64,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Alt+I` | Installed, not installed, or both |
 | `Alt+0` | Clear the filters |
 | `Ctrl+R`, `F5` | Update the package lists (`luthier update`) |
+| `Ctrl+U` | Upgrade Luthier, when a new one is out and this is the AppImage |
 | `Ctrl+Q` | Quit |
 | `F1`, `?` | The list of keys |
 
@@ -99,6 +100,17 @@ LGPL-2.1-or-later; their "or later" is what lets them combine with it.
 - **Settings**: where each part lives (cache, libraries, plugins, or one
   format alone), and the formats installed when none is chosen. A form: `Tab`
   moves between fields, `Enter` in a path sets it.
+
+## A new Luthier
+
+Once it starts, the window asks whether a newer Luthier is out, as `luthier
+update` does, and says so above the status line. The AppImage upgrades
+itself: `Ctrl+U` or the button shows what it downloads and replaces, and
+once confirmed puts the new AppImage where the old one is, after trying it.
+The new version runs from the next start. A .deb or .rpm is upgraded by
+`luthier upgrade --self` in a terminal, where sudo can ask for a password,
+and takes the app along; one from Nix or built from source is left to what
+installed it.
 
 ## Formats
 

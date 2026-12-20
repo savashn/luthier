@@ -15,6 +15,15 @@ about.
 
 ## [Unreleased]
 
+### Added
+
+- The desktop app says when a new Luthier is out, once it starts. The
+  AppImage upgrades itself from the window (`Ctrl+U`): it downloads the
+  release's AppImage, checks it against the SHA-256 GitHub publishes, tries
+  it, and puts it where the old one is. A .deb or .rpm is sent to `luthier
+  upgrade --self` in a terminal. The AppImage's name,
+  `luthier-desktop-<arch>-linux.AppImage`, is now one later releases keep.
+
 ### Changed
 
 - The desktop app's icon is the logo white on a black tile, the logo's own

@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 656 tests (28 the GUI's), fully offline
+cargo test --workspace                     # 682 tests (39 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -680,7 +680,8 @@ from the same build machine, never mixed with the system's: the two share
 the keymap's internal layout), which an X11 desktop can lack and without
 which the window exits; `packaging/appimage-AppRun` puts it on the library
 path only where `ldconfig` finds none, and `appimage-smoke.sh` checks both
-cases in CI. `upgrade --self` does not read it, so its name is no contract. The workflows read
+cases in CI. The app replaces its own AppImage with the release's, so its
+name is a contract too (below). The workflows read
 the workspace version through `packaging/version.sh` (the Nix package reads
 `Cargo.toml` itself), and nfpm is pinned by version and SHA-256 in
 `package.sh` alone.
@@ -688,7 +689,7 @@ the workspace version through `packaging/version.sh` (the Nix package reads
 `luthier upgrade --self` (`selfupdate.rs`) reads the latest release from
 GitHub's API and checks each download against the SHA-256 GitHub publishes for
 the asset. Every release already out reads the next one that way, so the asset
-names `luthier-<arch>-linux.{tar.gz,deb,rpm}` and `luthier-desktop-<arch>-linux.{deb,rpm}`
+names `luthier-<arch>-linux.{tar.gz,deb,rpm}` and `luthier-desktop-<arch>-linux.{deb,rpm,AppImage}`
 and the tarball's layout (one top directory holding `luthier`, `luthier.1` and
 `completions/`) are a contract with past releases: change them and those can
 no longer update. The command line was `luthier-<arch>-linux.*` in 0.5 to 0.8,
@@ -697,12 +698,24 @@ update to the next release. A packaged command line is updated
 together with the desktop app when its package is installed too, in one run of
 the package manager (`SelfUpdatePlan::also`): the app depends on exactly the
 same version, and updating one alone would have apt remove the other. So is `luthier --version` printing exactly `luthier <version>`, which the
-update checks before it replaces anything. A packaged install runs
-`INSTALL_AS_ROOT` through sudo: root copies the download into its own
-directory and checks the SHA-256 again before the package manager reads it,
-with nothing but POSIX sh and coreutils. The suite never reaches GitHub: the
-hidden `--releases-api` takes a `file://` description instead, and the e2e
-fixture always passes one.
+update checks before it replaces anything, and `luthier-desktop --version`
+printing exactly `luthier-desktop <version>` for the AppImage, which is asked
+with `--appimage-extract-and-run` so the check needs no FUSE. A packaged
+install runs `INSTALL_AS_ROOT` through sudo: root copies the download into
+its own directory and checks the SHA-256 again before the package manager
+reads it, with nothing but POSIX sh and coreutils. The suite never reaches
+GitHub: the hidden `--releases-api` takes a `file://` description instead,
+and the e2e fixture always passes one.
+
+The desktop app updates only its own AppImage (`Installation::AppImage`,
+told by the runtime's `APPDIR` and `APPIMAGE` and the binary being inside
+`APPDIR`, since a program a terminal opened from an AppImage inherits both).
+Which program runs is told to core (`Session::program`), not guessed from a
+file name: a desktop app built from source is `Unpublished` and refused,
+since the tarball holds the command line and would otherwise be put over
+it. A packaged app is sent to `luthier upgrade --self` in a terminal,
+because sudo asks for the password there. The app checks for a newer
+Luthier once a start.
 
 Adding an architecture touches, because a workflow matrix cannot share a
 list:

@@ -118,7 +118,8 @@ replaces this one, with its man page and completions; the .deb or .rpm goes
 through apt, dnf or zypper (with `sudo`), and takes the desktop app along when
 it is installed. A Luthier from Nix, or from any other package manager, is
 left to it. Every download is checked against the SHA-256 GitHub publishes for
-it.
+it. The desktop app's AppImage is not the command line's to update: the app
+replaces it itself, from its window.
 
 ## Plugin formats
 

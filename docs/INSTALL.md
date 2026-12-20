@@ -83,8 +83,11 @@ chmod +x luthier-desktop-$(uname -m)-linux.AppImage
 ./luthier-desktop-$(uname -m)-linux.AppImage
 ```
 
-It is the window alone, with no command line, and it does not update itself:
-download the new one. It uses the display libraries the system has, which
+It is the window alone, with no command line. When a new release is out,
+the window says so once it starts, and `Ctrl+U` or the button beside the
+notice replaces the AppImage where it is, after trying the new one: it keeps
+its name and place, so a menu entry or a link to it keeps working. The new
+version runs from the next start. It uses the display libraries the system has, which
 every desktop does; on an X11 desktop without `libxkbcommon-x11` it uses a
 copy of its own. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
 Fedora 36). Without FUSE, run it with `--appimage-extract-and-run`.
@@ -194,3 +197,8 @@ goes through apt, dnf or zypper (with `sudo`), so the package manager keeps
 track of it, and the desktop app goes along when it is installed. A Luthier
 from Nix, or from any other package manager, is left to it. Every download is
 checked against the SHA-256 GitHub publishes for it.
+
+The desktop app says when a new Luthier is out. The AppImage upgrades itself
+from the window; the .deb or .rpm asks you to run `luthier upgrade --self` in
+a terminal, where sudo can ask for your password, and the desktop app goes
+along.
