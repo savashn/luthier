@@ -30,9 +30,20 @@
       };
 
       # `programs.luthier`: the plugins and sample libraries a user wants,
-      # declared, and applied on every `home-manager switch`.
+      # declared, and applied on every `home-manager switch`. Given this
+      # flake's packages, so that its defaults are the derivations above
+      # rather than the same recipe against the configuration's nixpkgs.
+      # Keyed by the file, as the module system keys a module imported by
+      # path: imported twice (`sharedModules` and a user's own `imports`,
+      # or `default` and `luthier`), it is one module, not two declaring
+      # the same options.
       homeManagerModules = {
-        luthier = ./nix/hm-module.nix;
+        luthier = {
+          key = toString ./nix/hm-module.nix;
+          imports = [
+            (nixpkgs.lib.modules.importApply ./nix/hm-module.nix { flakePackages = self.packages; })
+          ];
+        };
         default = self.homeManagerModules.luthier;
       };
 

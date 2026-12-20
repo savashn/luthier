@@ -31,6 +31,17 @@
 # did not finish, one at a time, since systemd starts a unit only once; a
 # switch while it runs leaves it to finish, and it then applies the newest
 # declaration before it stops.
+#
+# The flake passes its own `packages` in (`lib.modules.importApply`), so the
+# default packages are the very derivations `nix build github:savashn/luthier`
+# gives, built against the flake's nixpkgs, and a binary cache that holds
+# those serves a switch too. Evaluated against the configuration's `pkgs`
+# instead, they would be built anew on every machine whose nixpkgs differs.
+# Without the flake's (on another system, or as `import ./hm-module.nix { }`),
+# they are built from the recipe here with `pkgs`.
+{
+  flakePackages ? { },
+}:
 {
   config,
   lib,
@@ -52,6 +63,7 @@ let
     ;
 
   cfg = config.programs.luthier;
+  built = flakePackages.${pkgs.stdenv.hostPlatform.system} or { };
   toml = pkgs.formats.toml { };
   formatType = types.enum [
     "clap"
@@ -423,7 +435,7 @@ in
 
     package = mkOption {
       type = types.package;
-      default = pkgs.callPackage ./package.nix { };
+      default = built.luthier or (pkgs.callPackage ./package.nix { });
       defaultText = literalExpression "luthier built from this flake";
       description = "The luthier package to install and to apply the declaration with.";
     };
@@ -432,7 +444,13 @@ in
       enable = mkEnableOption "the desktop app, `luthier-desktop`, listed in the menu as Luthier, beside the command line";
       package = mkOption {
         type = types.package;
-        default = pkgs.callPackage ./desktop.nix { luthier = cfg.package; };
+        # Around `package`, whichever it is: with the default one this is the
+        # flake's own luthier-desktop, derivation for derivation.
+        default =
+          if built ? luthier-desktop then
+            built.luthier-desktop.override { luthier = cfg.package; }
+          else
+            pkgs.callPackage ./desktop.nix { luthier = cfg.package; };
         defaultText = literalExpression "the desktop app built from this flake, around `package`";
         description = "The desktop app to install. It carries the command line as well.";
       };

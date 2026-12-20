@@ -25,6 +25,7 @@ make flake-update                          # nix flake update (flake.lock)
 nix build .#luthier -L                     # the command line; runs the suite in the sandbox
 nix build .#luthier-desktop -L             # the desktop app, with the command line
 nix fmt                                    # after editing flake.nix or nix/
+nix eval --impure --raw --file nix/tests/eval.nix   # the Home Manager module, evaluated (CI runs it)
 ```
 
 The development machine is NixOS with no Rust toolchain installed. The
@@ -327,6 +328,11 @@ the crate map keeps that out of `luthier-manifest`.
   `HOME` and checks what they did — never activating, which touches the
   real profile. It needs the network (the OAS index, matsuri from GitHub),
   so it is run by hand and not in CI; extend it with the module.
+  `nix/tests/eval.nix` is the part CI runs: it only evaluates. The module
+  gets the flake's `packages` (`lib.modules.importApply`, `flakePackages`)
+  and defaults to those, not to `pkgs.callPackage` on the configuration's
+  `pkgs`: a binary cache holds the flake's derivations, and the same recipe
+  against another nixpkgs is another derivation, built on every machine.
 - **The Nix build's inputs are listed twice**: the `lib.fileset` in
   `nix/package.nix` and `nix/desktop.nix`, and `paths` in `nix.yml`. A file
   the build reads that the workflow does not watch changes the derivation

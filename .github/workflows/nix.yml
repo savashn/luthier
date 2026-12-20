@@ -77,32 +77,8 @@ jobs:
       - name: Flake check
         run: nix flake check --print-build-logs
 
-      # The module's options have to type-check and its activation script has
-      # to render; a mistake in either only shows up for someone switching.
+      # The module's options have to type-check, its activation script has
+      # to render, and its defaults have to be the flake's own packages; a
+      # mistake in any of them only shows up for someone switching.
       - name: The Home Manager module evaluates
-        run: |
-          cat > /tmp/eval.nix <<'EOF'
-          let
-            flake = builtins.getFlake (toString ./.);
-            pkgs = flake.inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
-            hm = builtins.fetchTarball "https://github.com/nix-community/home-manager/archive/master.tar.gz";
-            config = (import "${hm}/modules" {
-              inherit pkgs;
-              configuration = {
-                imports = [ flake.homeManagerModules.default ];
-                home.username = "ci";
-                home.homeDirectory = "/home/ci";
-                home.stateVersion = "25.05";
-                programs.luthier = {
-                  enable = true;
-                  prune = true;
-                  packages = [ "surge" { id = "lsp-plugins"; version = "1.2.35"; } ];
-                  locations.plugins = "/mnt/plugins";
-                };
-              };
-            }).config;
-          in
-          config.home.activation.luthier.data
-          EOF
-          # An expression rather than a file, so `./.` is this checkout.
-          nix eval --impure --raw --expr "$(cat /tmp/eval.nix)"
+        run: nix eval --impure --raw --file nix/tests/eval.nix

@@ -28,6 +28,13 @@ about.
 
 - The desktop app's icon is the logo white on a black tile, the logo's own
   colours, instead of gold on blue.
+- The Home Manager module's `package` and `desktop.package` default to the
+  flake's own `luthier` and `luthier-desktop`, built against the nixpkgs the
+  flake reads (yours, with `inputs.nixpkgs.follows`), rather than the same
+  recipe against the configuration's `pkgs`. A switch installs exactly what
+  `nix build github:savashn/luthier` builds, so a binary cache of those
+  builds serves it too. A `package` of your own still goes into the desktop
+  app.
 
 ## [0.9.0] — 2026-12-19
 
