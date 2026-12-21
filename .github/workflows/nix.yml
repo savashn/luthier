@@ -65,9 +65,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
 
-      # The binary cache, once there is one: the repository variable
-      # CACHIX_CACHE names it, and the secret CACHIX_AUTH_TOKEN may push to
-      # it; with no variable the step is skipped. Every run reads from it.
+      # The binary cache, savashn.cachix.org (docs/NIX.md): the repository
+      # variable CACHIX_CACHE names it, and the secret CACHIX_AUTH_TOKEN may
+      # push to it; with no variable the step is skipped. Every run reads
+      # from it.
       # Only a push to main writes, and only what this job built (the
       # default daemon mode), not what it fetched from cache.nixos.org. A
       # pull request is not given the token at all: skipPush only stops the

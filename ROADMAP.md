@@ -431,14 +431,16 @@ Then the Nix-facing work, in order of what unblocks what:
    not "too immature", and users beyond its author, which a project's own
    submission is "often a sign" it lacks.
 
-   Until then, a binary cache. `nix.yml` reads from the Cachix cache the
-   repository variable `CACHIX_CACHE` names, and a push to `main` writes what
-   it built there; with no variable it does neither. A cache serves only
-   the exact derivations it holds, so the Home Manager module's defaults are
-   the flake's own packages (`nix/tests/eval.nix` checks it), and a user who
-   has the flake follow their nixpkgs builds Luthier anyway. Once the cache
-   exists, its public key goes in `docs/NIX.md` and in `flake.nix`'s
-   `nixConfig`, and what trusting it means in `SECURITY.md`.
+   Until then, a binary cache — done: `savashn.cachix.org`. `nix.yml` reads
+   from the cache the repository variable `CACHIX_CACHE` names, and a push
+   to `main` writes what it built there; with no variable it does neither.
+   A cache serves only the exact derivations it holds, so the Home Manager
+   module's defaults are the flake's own packages (`nix/tests/eval.nix`
+   checks it), and a user who has the flake follow their nixpkgs builds
+   Luthier anyway. `docs/NIX.md` gives the key and the settings, and
+   `SECURITY.md` what trusting it means. The flake carries no `nixConfig`:
+   the daemon ignores its substituters for a user not in `trusted-users`,
+   and an input's is never read.
 2. **A Home Manager module — done.** `programs.luthier` (`nix/hm-module.nix`,
    documented in `docs/NIX.md`) writes the declared packages to a file in
    the export format and applies it with `import --keep-going`, `--prune`

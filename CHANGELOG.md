@@ -24,6 +24,13 @@ about.
   and puts it where the old one is. A .deb or .rpm is sent to `luthier
   upgrade --self` in a terminal. The AppImage's name,
   `luthier-desktop-<arch>-linux.AppImage`, is now one later releases keep.
+- A binary cache for Nix, `savashn.cachix.org`: every build of `main`, and
+  every release from this one on, for x86_64 and aarch64, so Nix downloads
+  Luthier instead of compiling it and running its test suite. It is turned
+  on in the system's Nix configuration (`docs/NIX.md`, *A binary cache*);
+  `SECURITY.md` says what trusting its key means. The Home Manager example
+  no longer has the `luthier` input follow your nixpkgs, which builds
+  Luthier on your machine.
 
 ### Changed
 

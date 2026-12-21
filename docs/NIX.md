@@ -16,6 +16,7 @@ play it.
 ## Contents
 
 - [Adding the flake](#adding-the-flake)
+- [A binary cache](#a-binary-cache)
 - [A first configuration](#a-first-configuration)
 - [Options](#options)
 - [What a switch does](#what-a-switch-does)
@@ -34,10 +35,7 @@ In the flake that holds your Home Manager configuration:
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    luthier = {
-      url = "github:savashn/luthier";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    luthier.url = "github:savashn/luthier";
   };
 
   outputs = { nixpkgs, home-manager, luthier, ... }: {
@@ -64,11 +62,63 @@ home-manager.users.you = {
 To follow a release rather than `main`, pin the input to a tag:
 `url = "github:savashn/luthier/v0.9.0"`.
 
-The module installs the flake's own packages. With
-`inputs.nixpkgs.follows`, as above, they are built against your nixpkgs;
-without it, against the one the flake locks, exactly as
-`nix build github:savashn/luthier` builds them, at the cost of a second
-nixpkgs in your store.
+The module installs the flake's own packages, built against the nixpkgs the
+flake locks, exactly as `nix build github:savashn/luthier` builds them, which
+is what the [binary cache](#a-binary-cache) holds. With
+`inputs.nixpkgs.follows = "nixpkgs"` in the `luthier` input they are built
+against your nixpkgs instead: one nixpkgs in your store rather than two, but
+Luthier compiled on every machine, its test suite included.
+
+## A binary cache
+
+Every push to `main` builds `luthier` and `luthier-desktop` for x86_64 and
+aarch64 Linux and puts them in a Cachix cache, `savashn.cachix.org`, so Nix
+can download them instead of compiling Luthier and running its test suite.
+A release is a tag on such a commit, the same build, so the releases after
+0.9.0 are in it too; 0.9.0 itself is not.
+
+A cache is a setting of the Nix daemon, so it goes in the system's
+configuration. On NixOS, which keeps cache.nixos.org beside it:
+
+```nix
+nix.settings = {
+  substituters = [ "https://savashn.cachix.org" ];
+  trusted-public-keys = [
+    "savashn.cachix.org-1:gLbHtr2NcIpP3dKVNf6TGwFXgKfaldPbkjTpH7wkCFA="
+  ];
+};
+```
+
+Elsewhere, add these two lines to `/etc/nix/nix.conf` as root, and restart
+the daemon (`sudo systemctl restart nix-daemon`):
+
+```ini
+extra-substituters = https://savashn.cachix.org
+extra-trusted-public-keys = savashn.cachix.org-1:gLbHtr2NcIpP3dKVNf6TGwFXgKfaldPbkjTpH7wkCFA=
+```
+
+The daemon ignores a cache named by a user who is not in `trusted-users`, so
+`~/.config/nix/nix.conf`, Home Manager's `nix.settings` and `--option
+substituters` do nothing for most users. The flake has no `nixConfig` for
+the same reason: Nix would ask every user to accept it, then ignore it for
+all but the trusted ones, and it never reads one from a flake that is
+another flake's input.
+
+The cache holds what `nix build github:savashn/luthier` builds, against the
+nixpkgs the flake locks. With `inputs.nixpkgs.follows`, the overlay, or the
+module's `package` set to one of your own, Luthier is built against your
+nixpkgs, which is another build, and compiled on your machine. Whether the
+cache answers:
+
+```console
+$ nix build github:savashn/luthier --dry-run
+```
+
+lists what Nix would fetch and what it would build; Luthier among the
+fetched is the cache at work.
+
+Trusting the key trusts more than Luthier;
+[SECURITY.md](../SECURITY.md#trusting-the-binary-cache) says what.
 
 ## A first configuration
 
@@ -397,11 +447,18 @@ $ nix run github:savashn/luthier -- search reverb
 $ nix profile install github:savashn/luthier
 ```
 
-Or in a NixOS configuration, through the overlay:
+Or in a NixOS configuration, through the overlay, which builds it against
+your nixpkgs:
 
 ```nix
 nixpkgs.overlays = [ luthier.overlays.default ];
 environment.systemPackages = [ pkgs.luthier ];
+```
+
+or as the flake builds it, which the [binary cache](#a-binary-cache) holds:
+
+```nix
+environment.systemPackages = [ luthier.packages.${pkgs.stdenv.hostPlatform.system}.luthier ];
 ```
 
 The declarative part is two commands the module runs for you, and they work

@@ -155,6 +155,10 @@ nix profile install github:savashn/luthier
 That is the command line. The desktop app is `luthier-desktop`, which carries
 the command line too: `nix profile install github:savashn/luthier#luthier-desktop`.
 
+Nix compiles Luthier and runs its test suite first, unless the binary cache
+is turned on: every build of `main`, and every release after 0.9.0, is in
+`savashn.cachix.org`. [A binary cache](NIX.md#a-binary-cache) says how.
+
 The flake also has an overlay for a NixOS configuration, and a Home Manager
 module, `programs.luthier`, that declares your plugins and sample libraries
 and installs them in the background after a `home-manager switch`. Adding the

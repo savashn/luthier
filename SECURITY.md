@@ -13,6 +13,7 @@ document states what is trusted, what is not, and what the code does about it.
 | Downloaded artifacts | Never | An artifact is bytes from the internet; the checksum only proves it is *the* expected bytes, not that they are safe |
 | Local state file | Structurally, not blindly | Removal re-checks that every path it is about to delete lies inside a managed directory |
 | The user's existing plugins | Never modified | Anything Luthier did not install is left alone |
+| The Nix binary cache | Only if the user trusts its key | Off unless turned on in the system's Nix configuration; once trusted, its key vouches for any store path, not only Luthier's |
 
 ## No install scripts
 
@@ -207,6 +208,30 @@ $ gh attestation verify luthier-$(uname -m)-linux.tar.gz -R savashn/luthier
 The manager does not check it; it is for a user who wants to. It rests on
 the same trust as everything else here — an attacker who can run this
 repository's workflow can produce an attested file too.
+
+## Trusting the binary cache
+
+The Nix builds are also in a binary cache, `savashn.cachix.org`, which a user
+turns on by trusting its public key ([docs/NIX.md](docs/NIX.md#a-binary-cache)).
+That trust is wider than this project: **Nix accepts any store path from a
+cache whose key it trusts, not only Luthier's.** Whatever path it asks that
+cache for and finds there with a valid signature, it installs as that path.
+Whoever can sign with the key can therefore put code on every machine that
+trusts it, at the next build that asks.
+
+The signing key is held by Cachix, not by this project, and a path is signed
+as it is pushed. Pushing takes the cache's auth token, a secret of this
+repository that `nix.yml` gives only to its build job, and only on a push to
+`main`: a pull request never gets it, and the job that evaluates Home
+Manager's unpinned `master` has no cache step at all. What is pushed is what
+that job built, not what it fetched. Trusting the cache therefore means
+trusting Cachix, GitHub Actions and whoever can push to `main`, as the
+binary releases already do ([Trusting GitHub](#trusting-github)), and
+whoever obtains the token. The cache is the maintainer's own, so the key
+also covers anything else pushed to it.
+
+Without the cache nothing changes: Nix builds Luthier from the source the
+flake names, and takes nothing from this project but that source.
 
 ## Installation
 

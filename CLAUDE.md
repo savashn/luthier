@@ -337,6 +337,17 @@ the crate map keeps that out of `luthier-manifest`.
   `nix/package.nix` and `nix/desktop.nix`, and `paths` in `nix.yml`. A file
   the build reads that the workflow does not watch changes the derivation
   without CI building it, or caching it; add a file to both or neither.
+- **The binary cache is turned on by the user, never by the flake.**
+  `savashn.cachix.org` is set in the system's Nix configuration
+  (`docs/NIX.md`); the flake has no `nixConfig`, since the daemon ignores
+  its substituters for a user not in `trusted-users`, which on NixOS is
+  everyone but root, and never reads an input's. Cachix holds the signing
+  key, so there is still no key to guard; the auth token reaches only
+  `nix.yml`'s build job on a push to `main`, never a pull request or the
+  `module` job, which evaluates unpinned Home Manager with `--impure`. A
+  release is served because a tag names a commit `main` already built and
+  nothing in the build reads the revision; keep it that way, or tags miss
+  the cache. `SECURITY.md` *Trusting the binary cache* states the risk.
 - **There are no environments, by decision.** 0.2 had `luthier env`,
   `--env` and `LUTHIER_ENV`; 0.3 removed them because `CLAP_PATH` and
   `VST3_PATH` only extend the standard locations (no real isolation), the
