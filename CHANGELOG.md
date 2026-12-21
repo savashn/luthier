@@ -77,6 +77,9 @@ about.
   the mouse or `↑ ↓ j k PgUp PgDn`, and keeps its title and buttons in view.
   Its buttons were pushed out of the window, so a long plan could only be
   answered from the keyboard.
+- In the desktop app, a confirmation that arrives while the list of keys is
+  open closes the list. It opened beneath it, where it still took every key,
+  so `Enter` confirmed a plan nobody could see.
 
 ## [0.9.0] — 2026-12-19
 

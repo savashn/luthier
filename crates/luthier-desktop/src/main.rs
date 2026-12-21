@@ -974,6 +974,9 @@ fn open_dialog(ui: &AppWindow, title: &str, plan: PlanSummary, confirm: &str) {
   ui.set_dialog_confirm(if offered { confirm } else { "" }.into());
   // A long plan scrolls; a new one starts at its top.
   ui.set_dialog_scroll(0.0);
+  // The confirmation takes every key, so nothing may cover it: the list of
+  // keys, opened while the plan was worked out, makes way.
+  ui.set_help_open(false);
   ui.set_dialog_open(true);
 }
 
@@ -1990,6 +1993,20 @@ mod tests {
     send(&ui, "j");
     send(&ui, Key::PageDown);
     assert_eq!(ui.get_dialog_scroll(), 0.0);
+  }
+
+  #[test]
+  fn a_confirmation_is_not_hidden_behind_the_list_of_keys() {
+    let ui = window(960);
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+    // A plan asked for before the list was opened arrives.
+    open_dialog(&ui, "Install Kick?", PlanSummary::default(), "Install");
+    assert!(ui.get_dialog_open());
+    assert!(
+      !ui.get_help_open(),
+      "drawn over the confirmation it would hide it"
+    );
   }
 
   #[test]
