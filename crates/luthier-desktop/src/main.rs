@@ -1,8 +1,12 @@
 //! `luthier-desktop`: a prototype desktop front end.
 //!
-//! Read-only for now: search, the installed list and a package's details.
-//! It calls `luthier_core::api` exactly as the CLI does and decides nothing
-//! the CLI does not; what it adds is a window and a keyboard map.
+//! It searches the package lists, lists what is installed and what can be
+//! upgraded, and shows a package's details; it installs, reinstalls,
+//! removes and upgrades packages once the plan is shown and confirmed,
+//! changes where things live and which formats install by default, and
+//! upgrades its own AppImage. It calls `luthier_core::api` exactly as the
+//! CLI does and decides nothing the CLI does not; what it adds is a window
+//! and a keyboard map.
 
 mod worker;
 
