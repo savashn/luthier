@@ -58,6 +58,11 @@ about.
   unneeded meanwhile, which nobody was shown, and upgrading everything
   could upgrade a package installed meanwhile. One another command removed
   meanwhile is now said to be gone instead of nothing being said.
+- In the desktop app, Reinstall reinstalls. It was an install that found the
+  package installed and did nothing; it is now `luthier install --force`,
+  which puts back the changed or deleted files of the package and of what it
+  needs. The confirmation lists the files that differ from what was
+  installed, since what was changed in them is lost.
 
 ## [0.9.0] — 2026-12-19
 

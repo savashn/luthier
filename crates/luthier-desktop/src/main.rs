@@ -419,6 +419,7 @@ fn run_confirmed(ui: &AppWindow, front: &Front) {
     Pending::Packages { action, name, job } => (
       match action {
         Action::Install => format!("Installing {name}…"),
+        Action::Reinstall => format!("Reinstalling {name}…"),
         Action::Remove => format!("Removing {name}…"),
         Action::Upgrade => format!("Upgrading {name}…"),
         Action::Autoremove => "Removing what nothing needs…".to_owned(),
@@ -451,24 +452,38 @@ fn ticked(ui: &AppWindow, selected: &Selected) -> BTreeSet<Format> {
   .collect()
 }
 
-/// Install, or with the package installed apply the formats ticked. What
-/// the ticks ask for is core's to say (`formats::from_ticks`); this asks
-/// for the plan.
+/// Install, or with the package installed apply the formats ticked or
+/// reinstall it; this asks for the plan.
 fn request_install(ui: &AppWindow, front: &Front) {
   let selected = front.selected();
   if selected.id.is_empty() {
     return;
   }
-  let ticks = ticked(ui, &selected);
+  match install_request(&selected, &ticked(ui, &selected)) {
+    None => set_status(ui, front, "Tick at least one format"),
+    Some((action, formats)) => ask_plan(ui, front, action, &selected, formats),
+  }
+}
+
+/// What `i` asks of `selected` with `ticks` ticked, and in which formats;
+/// `None` with nothing ticked. What the ticks ask for is core's to say
+/// (`formats::from_ticks`). Asking for an installed package in the formats
+/// it has is a reinstall, as `install --force`, which is what the button
+/// says.
+fn install_request(
+  selected: &Selected,
+  ticks: &BTreeSet<Format>,
+) -> Option<(Action, Option<BTreeSet<Format>>)> {
   match luthier_core::formats::from_ticks(
     &selected.offered,
     &selected.installed,
     &selected.shown,
-    &ticks,
+    ticks,
   ) {
-    Ticked::Nothing => set_status(ui, front, "Tick at least one format"),
-    Ticked::Remove(taking) => ask_plan(ui, front, Action::Remove, &selected, Some(taking)),
-    Ticked::Install(formats) => ask_plan(ui, front, Action::Install, &selected, formats),
+    Ticked::Nothing => None,
+    Ticked::Remove(taking) => Some((Action::Remove, Some(taking))),
+    Ticked::Install(None) if selected.is_installed => Some((Action::Reinstall, None)),
+    Ticked::Install(formats) => Some((Action::Install, formats)),
   }
 }
 
@@ -791,12 +806,14 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           }
           let title = match action {
             Action::Install => format!("Install {name}?"),
+            Action::Reinstall => format!("Reinstall {name}?"),
             Action::Remove => format!("Remove {name}?"),
             Action::Upgrade => format!("Upgrade {name}?"),
             Action::Autoremove => "Remove what nothing needs?".to_owned(),
           };
           let confirm = match action {
             Action::Install => "Install",
+            Action::Reinstall => "Reinstall",
             Action::Remove | Action::Autoremove => "Remove",
             Action::Upgrade => "Upgrade",
           };
@@ -1656,10 +1673,124 @@ mod tests {
     }
   }
 
+  /// A package offering `offered`, installed by name in `installed` (none:
+  /// not installed).
+  fn package(offered: &[Format], installed: &[Format]) -> Selected {
+    let offered: BTreeSet<Format> = offered.iter().cloned().collect();
+    let installed: BTreeSet<Format> = installed.iter().cloned().collect();
+    Selected {
+      id: "kick".into(),
+      name: "Kick".into(),
+      shown: if installed.is_empty() {
+        offered.clone()
+      } else {
+        installed.clone()
+      },
+      is_installed: !installed.is_empty(),
+      offered,
+      installed,
+    }
+  }
+
+  fn formats(formats: &[Format]) -> BTreeSet<Format> {
+    formats.iter().cloned().collect()
+  }
+
+  #[test]
+  fn i_installs_a_package_that_is_not_installed() {
+    let selected = package(&[Format::Clap], &[]);
+    assert_eq!(
+      install_request(&selected, &formats(&[Format::Clap])),
+      Some((Action::Install, None))
+    );
+  }
+
+  #[test]
+  fn i_reinstalls_a_package_installed_by_name_in_the_formats_it_has() {
+    let both = [Format::Clap, Format::Vst3];
+    let selected = package(&both, &both);
+    assert_eq!(
+      install_request(&selected, &formats(&both)),
+      Some((Action::Reinstall, None))
+    );
+  }
+
+  #[test]
+  fn i_reinstalls_a_package_with_one_format() {
+    let selected = package(&[Format::Clap], &[Format::Clap]);
+    assert_eq!(
+      install_request(&selected, &formats(&[Format::Clap])),
+      Some((Action::Reinstall, None))
+    );
+  }
+
+  #[test]
+  fn i_with_a_format_added_installs_it_without_forcing() {
+    let selected = package(&[Format::Clap, Format::Vst3], &[Format::Clap]);
+    let asked = install_request(&selected, &formats(&[Format::Clap, Format::Vst3]));
+    assert!(
+      matches!(asked, Some((Action::Install, Some(_)))),
+      "{asked:?}"
+    );
+  }
+
+  #[test]
+  fn i_with_a_format_taken_away_removes_it() {
+    let both = [Format::Clap, Format::Vst3];
+    let selected = package(&both, &both);
+    assert_eq!(
+      install_request(&selected, &formats(&[Format::Clap])),
+      Some((Action::Remove, Some(formats(&[Format::Vst3]))))
+    );
+  }
+
+  #[test]
+  fn i_with_nothing_ticked_asks_nothing() {
+    let both = [Format::Clap, Format::Vst3];
+    let selected = package(&both, &[]);
+    assert_eq!(install_request(&selected, &BTreeSet::new()), None);
+  }
+
   /// `front` waiting on the plan of `name`, as asking for it leaves it.
   fn planning(front: &Front, name: &str) -> u64 {
     front.set_pending(Some(Pending::Planning { name: name.into() }));
     Generations::next(&front.generations.plan)
+  }
+
+  #[test]
+  fn a_reinstall_is_confirmed_as_one() {
+    let ui = window(960);
+    let front = front();
+    let generation = planning(&front, "Kick");
+    apply(
+      &ui,
+      Answer::Plan {
+        generation,
+        action: Action::Reinstall,
+        plan: Ok(Planned {
+          summary: PlanSummary {
+            lines: vec!["Kick 1.0.0: upgrade from 1.0.0".into()],
+            ..PlanSummary::default()
+          },
+          job: Job::Install {
+            id: "kick".into(),
+            formats: None,
+            force: true,
+          },
+        }),
+      },
+      &front,
+    );
+    assert!(ui.get_dialog_open());
+    assert_eq!(ui.get_dialog_title(), "Reinstall Kick?");
+    assert_eq!(ui.get_dialog_confirm(), "Reinstall");
+    assert!(matches!(
+      front.pending.lock().unwrap().as_ref(),
+      Some(Pending::Packages {
+        job: Job::Install { force: true, .. },
+        ..
+      })
+    ));
   }
 
   #[test]

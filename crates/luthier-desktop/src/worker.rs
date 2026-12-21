@@ -98,6 +98,9 @@ pub enum Request {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
   Install,
+  /// Places an installed package again, with what it needs, as `luthier
+  /// install --force`: what changed in their files is put back.
+  Reinstall,
   Remove,
   /// The package named, or with none every explicit one, as `luthier upgrade`.
   Upgrade,
@@ -128,10 +131,11 @@ pub struct PlanSummary {
 /// packages, as `luthier` passes them.
 #[derive(Debug, Clone)]
 pub enum Job {
-  /// Installs `id` and what it needs.
+  /// Installs `id` and what it needs; with `force`, as `install --force`.
   Install {
     id: String,
     formats: Option<BTreeSet<Format>>,
+    force: bool,
   },
   /// Removes `id`, or with `formats` only those of it.
   Remove {
@@ -381,7 +385,7 @@ async fn session_for(
     .into_iter()
     .collect();
   let prepare = match action {
-    Action::Install => Prepare::Install(&named),
+    Action::Install | Action::Reinstall => Prepare::Install(&named),
     Action::Upgrade => Prepare::Upgrade(&named),
     Action::Remove => Prepare::Remove,
     Action::Autoremove => Prepare::Autoremove,
@@ -451,6 +455,38 @@ fn install_summary(plan: &InstallPlan) -> PlanSummary {
   }
 }
 
+/// The lines a reinstall adds: which files of the installed packages it
+/// places again differ from what was installed, since putting them back
+/// loses what was changed. Core refuses to replace changed files unless
+/// forced, and forced it says nothing; a window shows them before asking.
+fn overwritten(session: &Session, plan: &InstallPlan) -> Result<Vec<String>> {
+  let placed: BTreeSet<&str> = plan.actionable().map(|step| step.id.as_str()).collect();
+  let installed = session
+    .list()?
+    .into_iter()
+    .filter(|package| placed.contains(package.id.as_str()))
+    .map(|package| session.parse_id(&package.id))
+    .collect::<Result<Vec<_>>>()?;
+  if installed.is_empty() {
+    return Ok(Vec::new());
+  }
+  let mut lines: Vec<String> = session
+    .verify(&installed)?
+    .into_iter()
+    .flat_map(|result| result.problems)
+    .map(|problem| format!("{}: {}", problem.path, problem.problem))
+    .collect();
+  if !lines.is_empty() {
+    lines.insert(
+      0,
+      "These changed since they were installed. Reinstalling replaces them, and what was \
+       changed or added in them is lost:"
+        .into(),
+    );
+  }
+  Ok(lines)
+}
+
 /// A removal plan as lines for the confirmation.
 fn removal_summary(plan: &RemovalPlan) -> PlanSummary {
   let mut lines = Vec::new();
@@ -510,10 +546,18 @@ async fn plan(
   let ids = named(&session, raw)?;
   let id = raw.to_owned();
   Ok(match action {
-    Action::Install => Planned {
-      summary: install_summary(&session.plan_install(&ids, false)?),
-      job: Job::Install { id, formats },
-    },
+    Action::Install | Action::Reinstall => {
+      let force = action == Action::Reinstall;
+      let plan = session.plan_install(&ids, force)?;
+      let mut summary = install_summary(&plan);
+      if force && summary.refusal.is_none() {
+        summary.lines.extend(overwritten(&session, &plan)?);
+      }
+      Planned {
+        summary,
+        job: Job::Install { id, formats, force },
+      }
+    }
     Action::Upgrade => {
       let plan = session.plan_upgrade(&ids)?;
       Planned {
@@ -606,13 +650,13 @@ async fn execute(
 ) -> Result<String> {
   let mut progress = Reporter::new(deliver);
   match job {
-    Job::Install { id, formats } => {
+    Job::Install { id, formats, force } => {
       let session = session_for(options, Action::Install, &id, formats).await?;
       let ids = named(&session, &id)?;
-      if let Some(error) = session.plan_install(&ids, false)?.refusal() {
+      if let Some(error) = session.plan_install(&ids, force)?.refusal() {
         return Err(error);
       }
-      let outcome = session.install(&ids, false, &mut progress).await?;
+      let outcome = session.install(&ids, force, &mut progress).await?;
       if let Some(error) = outcome.incomplete() {
         return Err(error);
       }
@@ -1274,6 +1318,11 @@ mod tests {
       .unwrap();
     }
 
+    /// Where `id`'s CLAP is installed.
+    fn clap(&self, id: &str) -> PathBuf {
+      self.dir.path().join(format!("root/.clap/{id}.clap"))
+    }
+
     /// Installs `id` and what it needs, as `luthier install` would.
     fn install(&self, id: &str) {
       let session = session(&self.options()).unwrap();
@@ -1426,5 +1475,163 @@ mod tests {
 
     let said = run(&source.options(), job).unwrap();
     assert!(said.contains("lib was removed"), "{said}");
+  }
+
+  #[test]
+  fn a_reinstall_restores_an_edited_file() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+    std::fs::write(source.clap("kick"), clap_bytes("edited")).unwrap();
+
+    let (_, job) = plan_of(&source.options(), Action::Reinstall, "kick");
+    run(&source.options(), job).unwrap();
+    assert_eq!(
+      std::fs::read(source.clap("kick")).unwrap(),
+      clap_bytes("kick 1.0.0")
+    );
+  }
+
+  #[test]
+  fn a_reinstall_restores_a_deleted_file() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+    std::fs::remove_file(source.clap("kick")).unwrap();
+
+    let (_, job) = plan_of(&source.options(), Action::Reinstall, "kick");
+    run(&source.options(), job).unwrap();
+    assert_eq!(
+      std::fs::read(source.clap("kick")).unwrap(),
+      clap_bytes("kick 1.0.0")
+    );
+  }
+
+  #[test]
+  fn a_reinstall_names_the_edited_files_it_overwrites() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+    std::fs::write(source.clap("kick"), clap_bytes("edited")).unwrap();
+
+    let (shown, _) = plan_of(&source.options(), Action::Reinstall, "kick");
+    let path = source.clap("kick").display().to_string();
+    assert!(
+      shown
+        .lines
+        .iter()
+        .any(|l| l.starts_with(&format!("{path}: "))),
+      "{shown:?}"
+    );
+    assert!(
+      shown.lines.iter().any(|l| l.contains("is lost")),
+      "{shown:?}"
+    );
+  }
+
+  #[test]
+  fn a_reinstall_names_edited_files_of_what_it_needs_too() {
+    let source = Source::new();
+    source.publish("lib", &["1.0.0"], &[]);
+    source.publish("app", &["1.0.0"], &["lib"]);
+    source.install("app");
+    std::fs::write(source.clap("lib"), clap_bytes("edited")).unwrap();
+
+    let (shown, _) = plan_of(&source.options(), Action::Reinstall, "app");
+    let path = source.clap("lib").display().to_string();
+    assert!(
+      shown
+        .lines
+        .iter()
+        .any(|l| l.starts_with(&format!("{path}: "))),
+      "{shown:?}"
+    );
+  }
+
+  #[test]
+  fn a_reinstall_of_untouched_files_warns_of_nothing() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+
+    let (shown, _) = plan_of(&source.options(), Action::Reinstall, "kick");
+    assert!(!shown.nothing_to_do, "{shown:?}");
+    assert!(
+      !shown.lines.iter().any(|l| l.contains("is lost")),
+      "{shown:?}"
+    );
+  }
+
+  #[test]
+  fn a_reinstall_installs_the_newest_release_and_shows_the_change() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+    source.publish("kick", &["1.0.0", "2.0.0"], &[]);
+
+    let (shown, job) = plan_of(&source.options(), Action::Reinstall, "kick");
+    assert!(
+      shown
+        .lines
+        .iter()
+        .any(|l| l.starts_with("KICK 2.0.0: upgrade from 1.0.0")),
+      "{shown:?}"
+    );
+    run(&source.options(), job).unwrap();
+    assert_eq!(source.installed()["kick"].0, "2.0.0");
+  }
+
+  #[test]
+  fn a_reinstall_is_forced() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+
+    let (_, job) = plan_of(&source.options(), Action::Reinstall, "kick");
+    assert!(matches!(job, Job::Install { force: true, .. }), "{job:?}");
+  }
+
+  #[test]
+  fn a_fresh_install_is_not_forced() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+
+    let (_, job) = plan_of(&source.options(), Action::Install, "kick");
+    assert!(matches!(job, Job::Install { force: false, .. }), "{job:?}");
+  }
+
+  #[test]
+  fn a_change_of_formats_is_not_forced() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+
+    let answers = plan_answers_in(
+      &source.options(),
+      Action::Install,
+      "kick",
+      Some(BTreeSet::from([Format::Clap])),
+    );
+    let job = answers
+      .into_iter()
+      .find_map(|answer| match answer {
+        Answer::Plan {
+          plan: Ok(Planned { job, .. }),
+          ..
+        } => Some(job),
+        _ => None,
+      })
+      .expect("a plan to confirm");
+    assert!(
+      matches!(
+        job,
+        Job::Install {
+          force: false,
+          formats: Some(_),
+          ..
+        }
+      ),
+      "{job:?}"
+    );
   }
 }

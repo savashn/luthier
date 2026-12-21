@@ -53,7 +53,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Home` `End`, `g` `G` | First, last |
 | `Enter`, `→`, `l` | Details of the selected package |
 | `Esc`, `←`, `h` | Back; in the search field, clear it |
-| `i` | Install the selected package, or apply the formats ticked |
+| `i` | Install the selected package, apply the formats ticked or reinstall it (below) |
 | `x`, `Delete` | Remove it |
 | `u`, `Shift+U` | On Updates: upgrade the selected package; upgrade everything |
 | `Shift+A` | On Installed: remove what nothing needs (`autoremove`) |
@@ -120,6 +120,15 @@ Upgrading and removing what nothing needs carry out the plan that was shown,
 not one worked out again after the answer: a package installed, or left
 unneeded, while you read it is not touched, and one another command removed
 meanwhile is said to be gone.
+
+## Installing again
+
+With a package installed in the formats ticked, the button and `i`
+reinstall it, as `luthier install --force`: that places the package and what
+it needs again, which puts back any of their files that were changed or
+deleted, and takes the newest release, as an install does. The confirmation
+lists the files that differ from what was installed, since what was changed
+in them is lost.
 
 ## Formats
 
