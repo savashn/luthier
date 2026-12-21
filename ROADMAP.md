@@ -42,7 +42,7 @@ extras exists to correct OAS, not to host collections of its own. Neither is
 signed: both are trusted on HTTPS and on GitHub, as the binary is. The release
 workflow attests the build provenance of everything it publishes.
 
-`v0.9.0` is the latest release: a static binary for Linux x86_64 and one for
+`v0.10.0` is the latest release: a static binary for Linux x86_64 and one for
 aarch64, each as a tarball, a .deb and an .rpm, an install script that picks the
 tarball for the machine, the desktop app as a .deb, an .rpm and an AppImage, and
 extras, from the public repository at `savashn/luthier`, published straight from

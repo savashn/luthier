@@ -60,7 +60,7 @@ home-manager.users.you = {
 ```
 
 To follow a release rather than `main`, pin the input to a tag:
-`url = "github:savashn/luthier/v0.9.0"`.
+`url = "github:savashn/luthier/v0.10.0"`.
 
 The module installs the flake's own packages, built against the nixpkgs the
 flake locks, exactly as `nix build github:savashn/luthier` builds them, which

@@ -15,6 +15,8 @@ about.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-21
+
 ### Added
 
 - The desktop app says when a new Luthier is out, once it starts. The
@@ -651,7 +653,8 @@ The first release: everything below is new.
 - Every artifact is verified against its manifest checksum before it is
   extracted, cache hits included.
 
-[Unreleased]: https://github.com/savashn/luthier/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/savashn/luthier/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/savashn/luthier/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/savashn/luthier/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/savashn/luthier/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/savashn/luthier/compare/v0.6.0...v0.7.0
