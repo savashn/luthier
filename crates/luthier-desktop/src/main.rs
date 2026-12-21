@@ -948,6 +948,9 @@ fn handle_quitting(ui: &AppWindow, quit: impl Fn() + Clone + 'static) {
 /// Whether the window may go now; while a job runs it asks first.
 fn may_quit(ui: &AppWindow) -> bool {
   if ui.get_job_running() {
+    // The question takes every key, so nothing may cover it: the list of
+    // keys, the one thing drawn over it, makes way.
+    ui.set_help_open(false);
     ui.set_quit_open(true);
     false
   } else {
@@ -1825,6 +1828,20 @@ mod tests {
     assert_eq!(ui.get_current(), 0, "the list does not move under it");
     assert!(!ui.get_help_open());
     assert!(ui.get_quit_open());
+  }
+
+  #[test]
+  fn the_quit_question_is_not_hidden_behind_the_list_of_keys() {
+    let (ui, _) = quitting_window();
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+    ui.set_job_running(true);
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(ui.get_quit_open());
+    assert!(
+      !ui.get_help_open(),
+      "drawn over the question it would hide it"
+    );
   }
 
   #[test]
