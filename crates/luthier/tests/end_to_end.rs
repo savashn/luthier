@@ -1943,6 +1943,32 @@ fn import_prune_lets_go_of_a_gone_package_the_new_release_no_longer_needs() {
 }
 
 #[test]
+fn a_forced_install_at_the_installed_version_is_shown_as_a_reinstall() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Foo");
+  fixture.add_plugin("foo", "1.0.0", &artifact, &[]);
+  fixture
+    .luthier()
+    .args(["install", "foo"])
+    .assert()
+    .success();
+
+  let output = fixture
+    .luthier()
+    .args(["install", "--force", "foo"])
+    .output()
+    .unwrap();
+  assert!(output.status.success(), "{output:?}");
+  let shown = format!(
+    "{}{}",
+    stdout_of(&output),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(shown.contains("reinstall"), "{shown}");
+  assert!(!shown.contains("upgrade from"), "{shown}");
+}
+
+#[test]
 fn reinstalling_a_yanked_release_still_fetches_it() {
   // Yanked is "do not pick this", not "this is gone": the copy installed is
   // still published, so `install --force` can repair it.

@@ -49,6 +49,9 @@ pub enum Disposition {
   Install,
   /// Installed at a different version; will be replaced.
   Upgrade { from: Version },
+  /// Installed at the selected version and placed again anyway, as
+  /// `install --force` asks: what changed in its files is put back.
+  Reinstall,
   /// Already installed at the selected version; nothing to do.
   Satisfied,
   /// Installed at the selected version in other formats than the command
@@ -629,8 +632,10 @@ fn walk<'a, S: PackageSource>(
         })
       })?;
     let disposition = match installed {
-      Some(p) if &p.version == version && !request.force => {
-        if formats.satisfied_by(p) {
+      Some(p) if &p.version == version => {
+        if request.force {
+          Disposition::Reinstall
+        } else if formats.satisfied_by(p) {
           Disposition::Satisfied
         } else {
           Disposition::Reformat
@@ -1402,6 +1407,77 @@ mod tests {
         formats: &crate::formats::FormatSelection::DEFAULT,
       },
     )
+  }
+
+  /// As [`resolve_in`], forced, as `install --force` resolves.
+  fn forced_in<'a>(fixture: &'a Fixture, state: &State, roots: &[&str]) -> Result<Resolution<'a>> {
+    let roots: Vec<PackageId> = roots.iter().map(|r| id(r)).collect();
+    resolve(
+      fixture,
+      &ResolveRequest {
+        roots: &roots,
+        target: &linux(),
+        state,
+        detected_externals: &BTreeSet::new(),
+        force: true,
+        required_versions: &BTreeMap::new(),
+        leaving: &BTreeSet::new(),
+        held: &BTreeSet::new(),
+        keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
+      },
+    )
+  }
+
+  fn disposition_of(resolution: &Resolution<'_>, name: &str) -> Disposition {
+    resolution
+      .order
+      .iter()
+      .find(|p| p.id().as_str() == name)
+      .map(|p| p.disposition.clone())
+      .unwrap_or_else(|| panic!("{name} is not in the resolution"))
+  }
+
+  #[test]
+  fn forcing_a_package_at_the_installed_version_reinstalls_it() {
+    let fixture = Fixture::new().add("foo", &[("1.0.0", &[])]);
+    let state = installed(&[("foo", "1.0.0", &[])]);
+
+    let resolution = forced_in(&fixture, &state, &["foo"]).unwrap();
+    assert_eq!(disposition_of(&resolution, "foo"), Disposition::Reinstall);
+  }
+
+  #[test]
+  fn forcing_reinstalls_what_the_package_needs_too() {
+    let fixture = Fixture::new()
+      .add("app", &[("1.0.0", &["lib"])])
+      .add("lib", &[("1.0.0", &[])]);
+    let state = installed(&[("app", "1.0.0", &["lib"]), ("lib", "1.0.0", &[])]);
+
+    let resolution = forced_in(&fixture, &state, &["app"]).unwrap();
+    assert_eq!(disposition_of(&resolution, "lib"), Disposition::Reinstall);
+  }
+
+  #[test]
+  fn forcing_a_package_with_a_newer_release_upgrades_it() {
+    let fixture = Fixture::new().add("foo", &[("1.0.0", &[]), ("2.0.0", &[])]);
+    let state = installed(&[("foo", "1.0.0", &[])]);
+
+    let resolution = forced_in(&fixture, &state, &["foo"]).unwrap();
+    assert_eq!(
+      disposition_of(&resolution, "foo"),
+      Disposition::Upgrade {
+        from: "1.0.0".parse().unwrap()
+      }
+    );
+  }
+
+  #[test]
+  fn forcing_installs_what_is_not_installed() {
+    let fixture = Fixture::new().add("foo", &[("1.0.0", &[])]);
+
+    let resolution = forced_in(&fixture, &State::default(), &["foo"]).unwrap();
+    assert_eq!(disposition_of(&resolution, "foo"), Disposition::Install);
   }
 
   /// As [`resolve_in`], for an import: installed packages stay where they

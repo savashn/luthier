@@ -2149,7 +2149,7 @@ mod tests {
         action: Action::Reinstall,
         plan: Ok(Planned::Ask {
           summary: PlanSummary {
-            lines: vec!["Kick 1.0.0: upgrade from 1.0.0".into()],
+            lines: vec!["Kick 1.0.0: reinstall".into()],
             ..PlanSummary::default()
           },
           job: Job::Install {

@@ -1632,6 +1632,22 @@ mod tests {
   }
 
   #[test]
+  fn a_reinstall_at_the_installed_version_is_shown_as_one() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    source.install("kick");
+
+    let (shown, _) = plan_of(&source.options(), Action::Reinstall, "kick");
+    assert!(
+      shown
+        .lines
+        .iter()
+        .any(|l| l.starts_with("KICK 1.0.0: reinstall")),
+      "{shown:?}"
+    );
+  }
+
+  #[test]
   fn a_reinstall_installs_the_newest_release_and_shows_the_change() {
     let source = Source::new();
     source.publish("kick", &["1.0.0"], &[]);

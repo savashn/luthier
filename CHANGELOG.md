@@ -48,6 +48,9 @@ about.
 
 ### Fixed
 
+- `install --force` shows a package it places again at the version
+  installed, and what it needs, as `reinstall` in its plan, instead of
+  `upgrade from` that same version. So does the desktop app's Reinstall.
 - In the desktop app, a key held with Ctrl is a Ctrl shortcut wherever the
   window is: in a package's details `Ctrl+1` to `Ctrl+3` ticked a format
   instead of changing the page, and `Ctrl+I` and `Ctrl+X` asked to install

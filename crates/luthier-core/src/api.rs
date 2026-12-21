@@ -941,6 +941,7 @@ impl Session {
           action: match &package.disposition {
             Disposition::Install => "install".into(),
             Disposition::Upgrade { from } => format!("upgrade from {from}"),
+            Disposition::Reinstall => "reinstall".into(),
             Disposition::Satisfied => "already installed".into(),
             Disposition::Reformat => "reinstall in other formats".into(),
           },
@@ -1047,7 +1048,7 @@ impl Session {
       // bundles it keeps along with adding or dropping the others.
       if !matches!(
         package.disposition,
-        Disposition::Upgrade { .. } | Disposition::Reformat
+        Disposition::Upgrade { .. } | Disposition::Reinstall | Disposition::Reformat
       ) {
         continue;
       }
