@@ -1225,8 +1225,9 @@ impl Session {
   }
 
   /// Records what the plan marks: `marked_requested` as explicitly
-  /// installed, `marked_dependency` as a dependency. For a plan with
-  /// nothing else to do; carrying out one that has does this as it goes.
+  /// installed, `marked_dependency` as a dependency. For a plan that
+  /// [`InstallPlan::only_marks`]; carrying out one that does more records
+  /// them as it goes.
   ///
   /// No confirmation is wanted for it, as apt asks none: it places nothing.
   /// Marking a package requested only keeps `autoremove` from removing what
@@ -4045,6 +4046,18 @@ impl InstallPlan {
       .filter(|s| s.action != "already installed")
   }
 
+  /// Whether recording what it marks is all this plan does: nothing to
+  /// place or remove, nothing refused, and a package to mark as asked for
+  /// by name or as a dependency. Such a plan is carried out by
+  /// [`Session::record_marks`], with no confirmation, since nothing on disk
+  /// changes. Every front end asks this rather than working it out.
+  pub fn only_marks(&self) -> bool {
+    !self.is_blocked()
+      && self.actionable().next().is_none()
+      && self.prune.is_empty()
+      && !(self.marked_requested.is_empty() && self.marked_dependency.is_empty())
+  }
+
   pub fn total_download_bytes(&self) -> u64 {
     self.actionable().filter_map(|s| s.download_bytes).sum()
   }
@@ -4464,6 +4477,88 @@ mod tests {
     assert_eq!(picture_extension(&[0xff, 0xd8, 0xff, 0xe0]), Some("jpg"));
     assert_eq!(picture_extension(b"GIF89a..."), Some("gif"));
     assert_eq!(picture_extension(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+  }
+
+  /// A step of `action`, for a plan built by hand.
+  fn step(action: &str) -> InstallStep {
+    InstallStep {
+      id: "kick".into(),
+      name: "Kick".into(),
+      version: "1.0.0".into(),
+      action: action.into(),
+      reason: "requested".into(),
+      download_bytes: None,
+      formats: vec!["clap".into()],
+      offered: vec!["clap".into()],
+    }
+  }
+
+  /// A plan that places nothing and marks `lib` as asked for by name.
+  fn marking() -> InstallPlan {
+    InstallPlan {
+      marked_requested: vec![PackageId::new("lib").unwrap()],
+      ..InstallPlan::default()
+    }
+  }
+
+  #[test]
+  fn a_plan_that_places_nothing_and_marks_only_marks() {
+    assert!(marking().only_marks());
+  }
+
+  #[test]
+  fn a_plan_that_marks_a_dependency_only_marks() {
+    let plan = InstallPlan {
+      marked_dependency: vec![PackageId::new("lib").unwrap()],
+      ..InstallPlan::default()
+    };
+    assert!(plan.only_marks());
+  }
+
+  #[test]
+  fn a_plan_whose_packages_are_all_installed_only_marks() {
+    let plan = InstallPlan {
+      steps: vec![step("already installed")],
+      ..marking()
+    };
+    assert!(plan.only_marks());
+  }
+
+  #[test]
+  fn a_plan_with_nothing_to_do_does_not_only_mark() {
+    assert!(!InstallPlan::default().only_marks());
+  }
+
+  #[test]
+  fn a_plan_that_places_a_package_does_more_than_mark() {
+    for action in ["install", "reinstall", "upgrade from 0.9.0"] {
+      let plan = InstallPlan {
+        steps: vec![step(action)],
+        ..marking()
+      };
+      assert!(!plan.only_marks(), "{action}");
+    }
+  }
+
+  #[test]
+  fn a_plan_that_prunes_does_more_than_mark() {
+    let plan = InstallPlan {
+      prune: vec![PackageId::new("old").unwrap()],
+      ..marking()
+    };
+    assert!(!plan.only_marks());
+  }
+
+  #[test]
+  fn a_refused_plan_does_not_only_mark() {
+    let plan = InstallPlan {
+      blocked: Some(BlockedReason::LocalChanges {
+        id: PackageId::new("kick").unwrap(),
+        changes: vec!["kick.clap: modified".into()],
+      }),
+      ..marking()
+    };
+    assert!(!plan.only_marks());
   }
 
   #[test]

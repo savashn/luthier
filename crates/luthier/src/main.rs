@@ -395,7 +395,9 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
         }
         // Nothing to install; what the plan marks is still recorded, and
         // the plan already said so.
-        session.record_marks(&plan)?;
+        if plan.only_marks() {
+          session.record_marks(&plan)?;
+        }
         reporter.import_unchanged(&plan);
         return Ok(());
       }
@@ -522,7 +524,9 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
         }
         // Asked for by name, so no longer a dependency `autoremove` may
         // take; the plan already said so.
-        session.record_marks(&plan)?;
+        if plan.only_marks() {
+          session.record_marks(&plan)?;
+        }
         return Ok(());
       }
 

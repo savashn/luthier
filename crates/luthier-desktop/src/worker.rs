@@ -580,12 +580,10 @@ async fn plan(
       let force = action == Action::Reinstall;
       let plan = session.plan_install(&ids, force)?;
       // Asked for by name, so no longer a dependency `autoremove` may
-      // take; with nothing else to do that is recorded now, as `luthier
-      // install` does, and nothing is asked: it places nothing.
-      if plan.refusal().is_none()
-        && plan.actionable().next().is_none()
-        && !plan.marked_requested.is_empty()
-      {
+      // take. When that is all the plan does, core says so, and it is
+      // recorded now, as `luthier install` does; nothing is asked, since
+      // nothing is placed.
+      if plan.only_marks() {
         return Ok(Planned::Recorded(marked_said(
           &session.record_marks(&plan)?,
         )));

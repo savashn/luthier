@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 746 tests (94 the GUI's), fully offline
+cargo test --workspace                     # 753 tests (94 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -517,8 +517,9 @@ the crate map keeps that out of `luthier-manifest`.
   with `--prune`, where the file describes the installation
   (`Session::plan_import`). The plan carries the marks
   (`marked_requested`, `marked_dependency`); `install_for` applies them as
-  it goes, and a plan with nothing else to do goes to
-  `Session::record_marks` — a front end decides nothing. Demoting an
+  it goes, and a plan with nothing else to do
+  (`InstallPlan::only_marks`) goes to `Session::record_marks` — a front
+  end decides nothing. Demoting an
   explicit package any other way is a deletion waiting for the next
   `autoremove`. `State::orphans` is reachability from explicit
   packages, so a chain or a cycle goes in one pass; `autoremove` then
