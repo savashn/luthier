@@ -52,6 +52,12 @@ about.
   window is: in a package's details `Ctrl+1` to `Ctrl+3` ticked a format
   instead of changing the page, and `Ctrl+I` and `Ctrl+X` asked to install
   or remove the package.
+- In the desktop app, upgrading and removing what nothing needs carry out
+  the plan the confirmation showed. Both worked it out again after the
+  answer, so removing what nothing needs could delete a package left
+  unneeded meanwhile, which nobody was shown, and upgrading everything
+  could upgrade a package installed meanwhile. One another command removed
+  meanwhile is now said to be gone instead of nothing being said.
 
 ## [0.9.0] — 2026-12-19
 

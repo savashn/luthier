@@ -112,6 +112,15 @@ The new version runs from the next start. A .deb or .rpm is upgraded by
 and takes the app along; one from Nix or built from source is left to what
 installed it.
 
+## Confirmations
+
+Installing, removing and upgrading show what they will do and ask first.
+
+Upgrading and removing what nothing needs carry out the plan that was shown,
+not one worked out again after the answer: a package installed, or left
+unneeded, while you read it is not touched, and one another command removed
+meanwhile is said to be gone.
+
 ## Formats
 
 The details tick what the package is installed in, or for one not installed

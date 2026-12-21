@@ -79,11 +79,9 @@ pub enum Request {
     /// The formats ticked; `None` leaves it to core, as no `--format`.
     formats: Option<BTreeSet<Format>>,
   },
-  /// Installs or removes `id`, as the plan the user confirmed.
+  /// Carries out what the user confirmed.
   Run {
-    action: Action,
-    id: String,
-    formats: Option<BTreeSet<Format>>,
+    job: Job,
   },
   /// Whether a newer Luthier is out, as `luthier update` says after it.
   NewerLuthier,
@@ -124,6 +122,36 @@ pub struct PlanSummary {
   pub nothing_to_do: bool,
 }
 
+/// What confirming a plan runs: an upgrade or an autoremove as the plan
+/// shown, never one worked out again after the user answered, which could
+/// reach a package nobody was shown. An install or a removal names its
+/// packages, as `luthier` passes them.
+#[derive(Debug, Clone)]
+pub enum Job {
+  /// Installs `id` and what it needs.
+  Install {
+    id: String,
+    formats: Option<BTreeSet<Format>>,
+  },
+  /// Removes `id`, or with `formats` only those of it.
+  Remove {
+    id: String,
+    formats: Option<BTreeSet<Format>>,
+  },
+  /// Carries out `plan`, made for `id`, or for every package with none.
+  Upgrade { id: String, plan: Box<InstallPlan> },
+  /// Removes what `plan` listed.
+  Autoremove(Box<RemovalPlan>),
+}
+
+/// The answer to a plan asked for: what the confirmation shows, and what
+/// confirming it runs.
+#[derive(Debug, Clone)]
+pub struct Planned {
+  pub summary: PlanSummary,
+  pub job: Job,
+}
+
 #[derive(Debug)]
 pub enum Answer {
   Status(String),
@@ -157,7 +185,7 @@ pub enum Answer {
   Plan {
     generation: u64,
     action: Action,
-    plan: Result<PlanSummary>,
+    plan: Result<Planned>,
   },
   Image {
     generation: u64,
@@ -318,12 +346,8 @@ impl Batch {
     }
     for request in self.runs {
       match request {
-        Request::Run {
-          action,
-          id,
-          formats,
-        } => {
-          let result = execute(options, action, &id, formats, deliver).await;
+        Request::Run { job } => {
+          let result = execute(options, job, deliver).await;
           deliver(Answer::Done { result });
         }
         Request::UpgradeLuthier { plan } => {
@@ -475,19 +499,42 @@ fn removal_summary(plan: &RemovalPlan) -> PlanSummary {
   }
 }
 
+/// What `action` on `raw` would do, and what confirming it runs.
 async fn plan(
   options: &Options,
   action: Action,
   raw: &str,
   formats: Option<BTreeSet<Format>>,
-) -> Result<PlanSummary> {
-  let session = session_for(options, action, raw, formats).await?;
+) -> Result<Planned> {
+  let session = session_for(options, action, raw, formats.clone()).await?;
   let ids = named(&session, raw)?;
+  let id = raw.to_owned();
   Ok(match action {
-    Action::Install => install_summary(&session.plan_install(&ids, false)?),
-    Action::Upgrade => install_summary(&session.plan_upgrade(&ids)?),
-    Action::Remove => removal_summary(&session.plan_remove(&ids)?),
-    Action::Autoremove => removal_summary(&session.plan_autoremove()?),
+    Action::Install => Planned {
+      summary: install_summary(&session.plan_install(&ids, false)?),
+      job: Job::Install { id, formats },
+    },
+    Action::Upgrade => {
+      let plan = session.plan_upgrade(&ids)?;
+      Planned {
+        summary: install_summary(&plan),
+        job: Job::Upgrade {
+          id,
+          plan: Box::new(plan),
+        },
+      }
+    }
+    Action::Remove => Planned {
+      summary: removal_summary(&session.plan_remove(&ids)?),
+      job: Job::Remove { id, formats },
+    },
+    Action::Autoremove => {
+      let plan = session.plan_autoremove()?;
+      Planned {
+        summary: removal_summary(&plan),
+        job: Job::Autoremove(Box::new(plan)),
+      }
+    }
   })
 }
 
@@ -504,6 +551,12 @@ fn installed_said(outcome: &luthier_core::api::InstallOutcome) -> String {
       )
     })
     .collect();
+  said.extend(
+    outcome
+      .no_longer_installed
+      .iter()
+      .map(|id| format!("{id} was removed after the plan was made, so it was not upgraded")),
+  );
   said.extend(outcome.warnings.iter().cloned());
   if said.is_empty() {
     said.push("Nothing to do".into());
@@ -529,27 +582,33 @@ fn removed_said(outcome: &luthier_core::api::RemoveOutcome) -> String {
       .iter()
       .map(|k| format!("kept {}: {}", k.path, k.reason)),
   );
+  said.extend(
+    outcome
+      .no_longer_installed
+      .iter()
+      .map(|id| format!("{id} was removed meanwhile by another command")),
+  );
   if said.is_empty() {
     said.push("Nothing to do".into());
   }
   said.join("   ·   ")
 }
 
-/// Carries out what the user confirmed. Each plans again, as `luthier`
-/// does after its question, and refuses with that plan's own verdict rather
-/// than letting the installer decide afresh.
+/// Carries out what the user confirmed. An install plans again, as
+/// `luthier` does after its question, and refuses with that plan's own
+/// verdict rather than letting the installer decide afresh; an upgrade and
+/// an autoremove carry out the plan shown, which core checks against what
+/// changed since.
 async fn execute(
   options: &Options,
-  action: Action,
-  raw: &str,
-  formats: Option<BTreeSet<Format>>,
+  job: Job,
   deliver: &(impl Fn(Answer) + Sync),
 ) -> Result<String> {
-  let session = session_for(options, action, raw, formats).await?;
-  let ids = named(&session, raw)?;
   let mut progress = Reporter::new(deliver);
-  match action {
-    Action::Install => {
+  match job {
+    Job::Install { id, formats } => {
+      let session = session_for(options, Action::Install, &id, formats).await?;
+      let ids = named(&session, &id)?;
       if let Some(error) = session.plan_install(&ids, false)?.refusal() {
         return Err(error);
       }
@@ -559,20 +618,24 @@ async fn execute(
       }
       Ok(installed_said(&outcome))
     }
-    Action::Upgrade => {
-      let plan = session.plan_upgrade(&ids)?;
+    Job::Upgrade { id, plan } => {
       if let Some(error) = plan.refusal() {
         return Err(error);
       }
+      let session = session_for(options, Action::Upgrade, &id, None).await?;
       let outcome = session.upgrade(&plan, &mut progress).await?;
       if let Some(error) = outcome.incomplete() {
         return Err(error);
       }
       Ok(installed_said(&outcome))
     }
-    Action::Remove => Ok(removed_said(&session.remove(&ids, false)?)),
-    Action::Autoremove => {
-      let plan = session.plan_autoremove()?;
+    Job::Remove { id, formats } => {
+      let session = session_for(options, Action::Remove, &id, formats).await?;
+      let ids = named(&session, &id)?;
+      Ok(removed_said(&session.remove(&ids, false)?))
+    }
+    Job::Autoremove(plan) => {
+      let session = session_for(options, Action::Autoremove, "", None).await?;
       Ok(removed_said(&session.autoremove(&plan)?))
     }
   }
@@ -1123,5 +1186,245 @@ mod tests {
     assert_eq!(batch.runs.len(), 2);
     batch.add(Request::NewerLuthier);
     assert!(batch.newer_luthier);
+  }
+
+  // ------------------------------------------------- installing for real --
+  //
+  // Extras downloads real files, so the tests above cannot install. These
+  // read a source of their own instead: bare CLAPs, published over
+  // `file://`, under a scratch root.
+
+  /// A shared object as the CLAP installer checks for one, for this
+  /// machine, with `mark` after the header so releases differ on disk.
+  fn clap_bytes(mark: &str) -> Vec<u8> {
+    let mut bytes = vec![0u8; 128];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    bytes[16..18].copy_from_slice(&3u16.to_le_bytes());
+    let machine: u16 = if std::env::consts::ARCH == "aarch64" {
+      0xb7
+    } else {
+      0x3e
+    };
+    bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+    bytes.extend_from_slice(mark.as_bytes());
+    bytes
+  }
+
+  /// A scratch installation reading only the packages it publishes.
+  struct Source {
+    dir: tempfile::TempDir,
+  }
+
+  impl Source {
+    fn new() -> Self {
+      let dir = tempfile::tempdir().unwrap();
+      std::fs::create_dir_all(dir.path().join("registry/plugins")).unwrap();
+      Self { dir }
+    }
+
+    fn options(&self) -> Options {
+      Options {
+        root: Some(self.dir.path().join("root")),
+        registry_path: Some(self.dir.path().join("registry")),
+        offline: true,
+      }
+    }
+
+    /// Publishes `id` at each of `versions`, each needing `dependencies`
+    /// and holding one CLAP, `<id>.clap`, whose bytes name the release.
+    fn publish(&self, id: &str, versions: &[&str], dependencies: &[&str]) {
+      let mut manifest = format!(
+        "schema = 1\nid = \"{id}\"\nname = \"{}\"\nkind = \"plugin\"\n\
+         category = \"instrument\"\ntags = [\"test\"]\n\
+         description = \"Test package {id}.\"\n\
+         license = {{ kind = \"open-source\", spdx = \"MIT\" }}\n",
+        id.to_uppercase()
+      );
+      for version in versions {
+        let bytes = clap_bytes(&format!("{id} {version}"));
+        let dir = self.dir.path().join(format!("artifacts/{id}-{version}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.clap"));
+        std::fs::write(&path, &bytes).unwrap();
+        let quoted: Vec<String> = dependencies.iter().map(|d| format!("\"{d}\"")).collect();
+        manifest.push_str(&format!(
+          "\n[[releases]]\nversion = \"{version}\"\ndependencies = [{}]\n\
+           \n[[releases.artifacts]]\n\
+           target = {{ os = \"linux\", arch = \"{}\" }}\n\
+           source = {{ type = \"file\", url = \"file://{}\" }}\n\
+           archive = \"none\"\n\
+           size = {}\n\
+           checksum = {{ sha256 = \"{}\" }}\n\
+           provides = [\"clap\"]\n\
+           install = [{{ format = \"clap\", source = \"{id}.clap\", kind = \"file\" }}]\n",
+          quoted.join(", "),
+          std::env::consts::ARCH,
+          path.display(),
+          bytes.len(),
+          luthier_core::fsutil::hash_file(&path).unwrap(),
+        ));
+      }
+      std::fs::write(
+        self.dir.path().join(format!("registry/plugins/{id}.toml")),
+        manifest,
+      )
+      .unwrap();
+    }
+
+    /// Installs `id` and what it needs, as `luthier install` would.
+    fn install(&self, id: &str) {
+      let session = session(&self.options()).unwrap();
+      let ids = [session.parse_id(id).unwrap()];
+      block_on(session.install(&ids, false, &mut luthier_core::download::NoProgress)).unwrap();
+    }
+
+    /// Removes `id`, as `luthier remove` would.
+    fn remove(&self, id: &str) {
+      let session = session(&self.options()).unwrap();
+      let ids = [session.parse_id(id).unwrap()];
+      session.remove(&ids, false).unwrap();
+    }
+
+    /// Each installed package's version and why it is installed.
+    fn installed(&self) -> BTreeMap<String, (String, String)> {
+      session(&self.options())
+        .unwrap()
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.id, (p.version, p.reason)))
+        .collect()
+    }
+  }
+
+  fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(future)
+  }
+
+  /// Every answer to asking for the plan of `action` on `id` in `formats`.
+  fn plan_answers_in(
+    options: &Options,
+    action: Action,
+    id: &str,
+    formats: Option<BTreeSet<Format>>,
+  ) -> Vec<Answer> {
+    ask(
+      options.clone(),
+      vec![Request::Plan {
+        generation: 1,
+        action,
+        id: id.into(),
+        formats,
+      }],
+    )
+  }
+
+  /// What the confirmation of `action` on `id` would show, and what
+  /// confirming it runs.
+  fn plan_of(options: &Options, action: Action, id: &str) -> (PlanSummary, Job) {
+    plan_answers_in(options, action, id, None)
+      .into_iter()
+      .find_map(|answer| match answer {
+        Answer::Plan { plan, .. } => {
+          let Planned { summary, job } = plan.expect("a plan");
+          Some((summary, job))
+        }
+        _ => None,
+      })
+      .expect("an answer to the plan")
+  }
+
+  /// Runs `job` as the user confirmed it; what the window says.
+  fn run(options: &Options, job: Job) -> Result<String> {
+    ask(options.clone(), vec![Request::Run { job }])
+      .into_iter()
+      .find_map(|answer| match answer {
+        Answer::Done { result } => Some(result),
+        _ => None,
+      })
+      .expect("an answer to the run")
+  }
+
+  #[test]
+  fn autoremove_removes_what_it_listed_and_nothing_orphaned_since() {
+    let source = Source::new();
+    source.publish("lib-a", &["1.0.0"], &[]);
+    source.publish("lib-b", &["1.0.0"], &[]);
+    source.publish("app-a", &["1.0.0"], &["lib-a"]);
+    source.publish("app-b", &["1.0.0"], &["lib-b"]);
+    source.install("app-a");
+    source.install("app-b");
+    source.remove("app-a");
+
+    let (shown, job) = plan_of(&source.options(), Action::Autoremove, "");
+    assert!(
+      shown.lines.iter().any(|l| l.starts_with("LIB-A")),
+      "{shown:?}"
+    );
+    // Orphaned while the user reads the plan, which never named it.
+    source.remove("app-b");
+    run(&source.options(), job).unwrap();
+
+    let installed = source.installed();
+    assert!(!installed.contains_key("lib-a"), "{installed:?}");
+    assert!(installed.contains_key("lib-b"), "{installed:?}");
+  }
+
+  #[test]
+  fn upgrade_upgrades_what_it_listed_and_nothing_installed_since() {
+    let source = Source::new();
+    source.publish("one", &["1.0.0"], &[]);
+    source.publish("two", &["1.0.0"], &[]);
+    source.install("one");
+    source.publish("one", &["1.0.0", "2.0.0"], &[]);
+
+    let (shown, job) = plan_of(&source.options(), Action::Upgrade, "");
+    assert!(
+      shown.lines.iter().any(|l| l.starts_with("ONE 2.0.0")),
+      "{shown:?}"
+    );
+    // Installed while the user reads the plan, which never named it.
+    source.install("two");
+    source.publish("two", &["1.0.0", "2.0.0"], &[]);
+    run(&source.options(), job).unwrap();
+
+    let installed = source.installed();
+    assert_eq!(installed["one"].0, "2.0.0");
+    assert_eq!(installed["two"].0, "1.0.0");
+  }
+
+  #[test]
+  fn a_package_removed_before_its_upgrade_ran_is_said_to_be_gone() {
+    let source = Source::new();
+    source.publish("one", &["1.0.0"], &[]);
+    source.install("one");
+    source.publish("one", &["1.0.0", "2.0.0"], &[]);
+    let (_, job) = plan_of(&source.options(), Action::Upgrade, "one");
+    source.remove("one");
+
+    let said = run(&source.options(), job).unwrap();
+    assert!(said.contains("one was removed"), "{said}");
+    assert!(!source.installed().contains_key("one"));
+  }
+
+  #[test]
+  fn an_orphan_removed_before_autoremove_ran_is_said_to_be_gone() {
+    let source = Source::new();
+    source.publish("lib", &["1.0.0"], &[]);
+    source.publish("app", &["1.0.0"], &["lib"]);
+    source.install("app");
+    source.remove("app");
+    let (_, job) = plan_of(&source.options(), Action::Autoremove, "");
+    source.remove("lib");
+
+    let said = run(&source.options(), job).unwrap();
+    assert!(said.contains("lib was removed"), "{said}");
   }
 }

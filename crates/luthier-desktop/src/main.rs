@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use worker::{Action, Answer, Options, PlanSummary, Request};
+use worker::{Action, Answer, Job, Options, PlanSummary, Planned, Request};
 
 slint::include_modules!();
 
@@ -81,12 +81,13 @@ struct Selected {
 /// What a confirmation shows, run once confirmed.
 #[derive(Debug, Clone)]
 enum Pending {
-  /// An install, removal or upgrade of packages.
+  /// A plan asked for and not yet shown: what its confirmation is titled.
+  Planning { name: String },
+  /// A plan of packages shown, and what confirming it runs.
   Packages {
     action: Action,
-    id: String,
     name: String,
-    formats: Option<BTreeSet<Format>>,
+    job: Job,
   },
   /// Upgrading Luthier itself, as the plan shown.
   Luthier(Box<SelfUpdatePlan>),
@@ -126,6 +127,13 @@ impl Front {
 
   fn selected(&self) -> Selected {
     self.selected.lock().map(|s| s.clone()).unwrap_or_default()
+  }
+
+  /// What a confirmation now waits on, if anything.
+  fn set_pending(&self, next: Option<Pending>) {
+    if let Ok(mut pending) = self.pending.lock() {
+      *pending = next;
+    }
   }
 }
 
@@ -348,39 +356,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let weak = ui.as_weak();
     let front = front.clone();
     move || {
-      let Some(ui) = weak.upgrade() else { return };
-      ui.set_dialog_open(false);
-      let Some(pending) = front.pending.lock().ok().and_then(|mut p| p.take()) else {
-        return;
-      };
-      ui.set_job_running(true);
-      ui.set_job_progress(-1.0);
-      match pending {
-        Pending::Packages {
-          action,
-          id,
-          name,
-          formats,
-        } => {
-          ui.set_job_label(
-            match action {
-              Action::Install => format!("Installing {name}…"),
-              Action::Remove => format!("Removing {name}…"),
-              Action::Upgrade => format!("Upgrading {name}…"),
-              Action::Autoremove => "Removing what nothing needs…".to_owned(),
-            }
-            .into(),
-          );
-          front.send(Request::Run {
-            action,
-            id,
-            formats,
-          });
-        }
-        Pending::Luthier(plan) => {
-          ui.set_job_label(format!("Upgrading Luthier to {}…", plan.latest).into());
-          front.send(Request::UpgradeLuthier { plan });
-        }
+      if let Some(ui) = weak.upgrade() {
+        run_confirmed(&ui, &front);
       }
     }
   });
@@ -391,9 +368,7 @@ fn main() -> Result<(), slint::PlatformError> {
       if let Some(ui) = weak.upgrade() {
         ui.set_dialog_open(false);
       }
-      if let Ok(mut pending) = front.pending.lock() {
-        *pending = None;
-      }
+      front.set_pending(None);
     }
   });
   ui.on_refresh({
@@ -432,6 +407,35 @@ fn main() -> Result<(), slint::PlatformError> {
   request_page(&ui, &front);
 
   ui.run()
+}
+
+/// Runs what the confirmation showed: the job its plan came with.
+fn run_confirmed(ui: &AppWindow, front: &Front) {
+  ui.set_dialog_open(false);
+  let Some(pending) = front.pending.lock().ok().and_then(|mut p| p.take()) else {
+    return;
+  };
+  let (label, request) = match pending {
+    Pending::Packages { action, name, job } => (
+      match action {
+        Action::Install => format!("Installing {name}…"),
+        Action::Remove => format!("Removing {name}…"),
+        Action::Upgrade => format!("Upgrading {name}…"),
+        Action::Autoremove => "Removing what nothing needs…".to_owned(),
+      },
+      Request::Run { job },
+    ),
+    Pending::Luthier(plan) => (
+      format!("Upgrading Luthier to {}…", plan.latest),
+      Request::UpgradeLuthier { plan },
+    ),
+    // Nothing was shown yet, so nothing was confirmed.
+    Pending::Planning { .. } => return,
+  };
+  ui.set_job_running(true);
+  ui.set_job_progress(-1.0);
+  ui.set_job_label(label.into());
+  front.send(request);
 }
 
 /// The plugin formats ticked for `selected`, of those it offers.
@@ -480,14 +484,9 @@ fn ask_plan(
   if (selected.id.is_empty() && !names_none) || ui.get_job_running() {
     return;
   }
-  if let Ok(mut pending) = front.pending.lock() {
-    *pending = Some(Pending::Packages {
-      action,
-      id: selected.id.clone(),
-      name: selected.name.clone(),
-      formats: formats.clone(),
-    });
-  }
+  front.set_pending(Some(Pending::Planning {
+    name: selected.name.clone(),
+  }));
   set_status(ui, front, "Working out what that does…");
   front.send(Request::Plan {
     generation: Generations::next(&front.generations.plan),
@@ -773,20 +772,20 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       if !Generations::is_current(&front.generations.plan, generation) {
         return;
       }
-      let name = front
-        .pending
-        .lock()
-        .ok()
-        .and_then(|p| match p.as_ref() {
-          Some(Pending::Packages { name, .. }) => Some(name.clone()),
-          _ => None,
-        })
-        .unwrap_or_default();
       match plan {
-        Ok(mut plan) => {
+        Ok(Planned { mut summary, job }) => {
+          let name = front
+            .pending
+            .lock()
+            .ok()
+            .and_then(|pending| match pending.as_ref() {
+              Some(Pending::Planning { name }) => Some(name.clone()),
+              _ => None,
+            })
+            .unwrap_or_default();
           set_status(ui, front, "");
-          if plan.nothing_to_do {
-            plan
+          if summary.nothing_to_do {
+            summary
               .lines
               .push("Nothing to do: it is already installed like this.".into());
           }
@@ -801,12 +800,11 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
             Action::Remove | Action::Autoremove => "Remove",
             Action::Upgrade => "Upgrade",
           };
-          open_dialog(ui, &title, plan, confirm);
+          front.set_pending(Some(Pending::Packages { action, name, job }));
+          open_dialog(ui, &title, summary, confirm);
         }
         Err(e) => {
-          if let Ok(mut pending) = front.pending.lock() {
-            *pending = None;
-          }
+          front.set_pending(None);
           set_status(ui, front, &e.to_string());
         }
       }
@@ -818,15 +816,11 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       match plan {
         Ok(luthier) => {
           set_status(ui, front, "");
-          if let Ok(mut pending) = front.pending.lock() {
-            *pending = Some(Pending::Luthier(luthier.plan));
-          }
+          front.set_pending(Some(Pending::Luthier(luthier.plan)));
           open_dialog(ui, "Upgrade Luthier?", luthier.summary, "Upgrade");
         }
         Err(e) => {
-          if let Ok(mut pending) = front.pending.lock() {
-            *pending = None;
-          }
+          front.set_pending(None);
           set_status(ui, front, &format!("Cannot upgrade Luthier: {e}"));
         }
       }
@@ -1647,6 +1641,67 @@ mod tests {
     send(&ui, "i");
     send(&ui, "x");
     assert_eq!(asked.get(), 2, "i and x alone still ask");
+  }
+
+  /// A front end whose workers are gone: what it asks goes nowhere.
+  fn front() -> Front {
+    Front {
+      generations: Arc::default(),
+      lists: channel().0,
+      details: channel().0,
+      jobs: channel().0,
+      selected: Arc::default(),
+      pending: Arc::default(),
+      location: "".into(),
+    }
+  }
+
+  /// `front` waiting on the plan of `name`, as asking for it leaves it.
+  fn planning(front: &Front, name: &str) -> u64 {
+    front.set_pending(Some(Pending::Planning { name: name.into() }));
+    Generations::next(&front.generations.plan)
+  }
+
+  #[test]
+  fn confirming_runs_the_job_the_plan_came_with() {
+    let (sender, jobs) = channel();
+    let front = Front {
+      jobs: sender,
+      ..front()
+    };
+    let ui = window(960);
+    let generation = planning(&front, "every package installed by name");
+    let plan = luthier_core::api::InstallPlan {
+      roots: vec![luthier_manifest::PackageId::new("one").unwrap()],
+      ..Default::default()
+    };
+    apply(
+      &ui,
+      Answer::Plan {
+        generation,
+        action: Action::Upgrade,
+        plan: Ok(Planned {
+          summary: PlanSummary::default(),
+          job: Job::Upgrade {
+            id: String::new(),
+            plan: Box::new(plan),
+          },
+        }),
+      },
+      &front,
+    );
+    run_confirmed(&ui, &front);
+    assert!(ui.get_job_running());
+    let Ok(Request::Run {
+      job: Job::Upgrade { plan, .. },
+    }) = jobs.try_recv()
+    else {
+      panic!("not the upgrade shown");
+    };
+    assert_eq!(
+      plan.roots,
+      [luthier_manifest::PackageId::new("one").unwrap()]
+    );
   }
 
   #[test]
