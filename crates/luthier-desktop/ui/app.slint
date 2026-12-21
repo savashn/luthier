@@ -205,12 +205,14 @@ export component AppWindow inherits Window {
     in-out property <bool> tick-lv2;
     property <int> offered-count: (root.offers-clap ? 1 : 0) + (root.offers-vst3 ? 1 : 0) + (root.offers-lv2 ? 1 : 0);
 
-    // The confirmation of an install or removal.
+    // The confirmation of an install or removal. Its lines scroll, by
+    // `dialog-scroll`, a plan being able to outgrow the window.
     in property <bool> dialog-open;
     in property <string> dialog-title;
     in property <[string]> dialog-lines;
     in property <string> dialog-refusal;
     in property <string> dialog-confirm;
+    in-out property <length> dialog-scroll;
 
     // Asked before quitting while a job runs.
     in-out property <bool> quit-open;
@@ -353,6 +355,11 @@ export component AppWindow inherits Window {
             detail-view.visible-height - detail-view.content-height));
     }
 
+    function scroll-dialog(by: length) {
+        root.dialog-scroll = min(0px, max(root.dialog-scroll - by,
+            dialog-view.visible-height - dialog-view.content-height));
+    }
+
     keys := FocusScope {
         // Every key passes here before the focused widget sees it. What
         // applies everywhere is handled first; then what applies where the
@@ -369,12 +376,20 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
-            // So does a confirmation.
+            // So does a confirmation; its lines scroll.
             if root.dialog-open {
                 if event.text == Key.Escape || event.text == "n" {
                     root.dialog-dismissed();
                 } else if (event.text == Key.Return || event.text == "y") && root.dialog-confirm != "" {
                     root.dialog-accepted();
+                } else if event.text == Key.DownArrow || event.text == "j" {
+                    root.scroll-dialog(40px);
+                } else if event.text == Key.UpArrow || event.text == "k" {
+                    root.scroll-dialog(-40px);
+                } else if event.text == Key.PageDown {
+                    root.scroll-dialog(max(40px, dialog-view.visible-height - 40px));
+                } else if event.text == Key.PageUp {
+                    root.scroll-dialog(-max(40px, dialog-view.visible-height - 40px));
                 }
                 return accept;
             }
@@ -948,7 +963,11 @@ export component AppWindow inherits Window {
         }
 
 
-        if root.dialog-open: Rectangle {
+        // Always there and hidden while closed, rather than made on opening,
+        // so the keys above can reach its lines to scroll them. Hidden, it
+        // draws nothing and takes no mouse input.
+        Rectangle {
+            visible: root.dialog-open;
             background: #00000088;
             TouchArea {}
             Rectangle {
@@ -968,15 +987,24 @@ export component AppWindow inherits Window {
                         color: Palette.foreground;
                         wrap: word-wrap;
                     }
-                    for line in root.dialog-lines: Text {
-                        text: line;
-                        color: Palette.foreground;
-                        wrap: word-wrap;
-                    }
-                    if root.dialog-refusal != "": Text {
-                        text: root.dialog-refusal;
-                        color: #d13438;
-                        wrap: word-wrap;
+                    // The plan scrolls; the title and the buttons stay.
+                    dialog-view := ScrollView {
+                        preferred-height: dialog-body.preferred-height;
+                        content-y <=> root.dialog-scroll;
+                        dialog-body := VerticalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for line in root.dialog-lines: Text {
+                                text: line;
+                                color: Palette.foreground;
+                                wrap: word-wrap;
+                            }
+                            if root.dialog-refusal != "": Text {
+                                text: root.dialog-refusal;
+                                color: #d13438;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;

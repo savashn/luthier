@@ -969,6 +969,8 @@ fn open_dialog(ui: &AppWindow, title: &str, plan: PlanSummary, confirm: &str) {
   ui.set_dialog_refusal(plan.refusal.clone().unwrap_or_default().into());
   let offered = plan.refusal.is_none() && !plan.nothing_to_do;
   ui.set_dialog_confirm(if offered { confirm } else { "" }.into());
+  // A long plan scrolls; a new one starts at its top.
+  ui.set_dialog_scroll(0.0);
   ui.set_dialog_open(true);
 }
 
@@ -1581,13 +1583,18 @@ mod tests {
     assert_eq!(ui.get_current(), 0, "the list does not move under it");
     send(&ui, Key::Return);
     assert_eq!(accepted.get(), 1);
+    send(&ui, "y");
+    assert_eq!(accepted.get(), 2);
 
     // A refusal can only be closed.
     ui.set_dialog_confirm("".into());
     send(&ui, Key::Return);
-    assert_eq!(accepted.get(), 1);
+    send(&ui, "y");
+    assert_eq!(accepted.get(), 2);
     send(&ui, Key::Escape);
     assert_eq!(dismissed.get(), 1);
+    send(&ui, "n");
+    assert_eq!(dismissed.get(), 2);
   }
 
   fn newer(updated_by: UpdatedBy) -> NewerLuthier {
@@ -1876,6 +1883,127 @@ mod tests {
     let why = "/mnt/x is not a directory";
     apply(&ui, settings_answer(Some(Err(why.into()))), &front);
     assert_eq!(ui.get_status(), why);
+  }
+
+  /// A confirmation of `count` lines in a window `height` high.
+  fn long_confirmation(count: usize, height: u32) -> AppWindow {
+    let ui = window(960);
+    ui.window().set_size(PhysicalSize::new(960, height));
+    let lines: Vec<String> = (0..count)
+      .map(|i| format!("Package {i} 1.0.0: install"))
+      .collect();
+    open_dialog(
+      &ui,
+      "Install Package 0?",
+      PlanSummary {
+        lines,
+        refusal: None,
+        nothing_to_do: false,
+      },
+      "Install",
+    );
+    ui
+  }
+
+  #[test]
+  fn a_long_confirmation_scrolls_with_the_keys_and_stops_at_both_ends() {
+    let ui = long_confirmation(60, 320);
+    assert_eq!(ui.get_dialog_scroll(), 0.0);
+    send(&ui, "k");
+    send(&ui, Key::UpArrow);
+    send(&ui, Key::PageUp);
+    assert_eq!(ui.get_dialog_scroll(), 0.0, "already at the top");
+
+    send(&ui, "j");
+    assert_eq!(ui.get_dialog_scroll(), -40.0);
+    send(&ui, Key::DownArrow);
+    assert_eq!(ui.get_dialog_scroll(), -80.0);
+    send(&ui, "k");
+    assert_eq!(ui.get_dialog_scroll(), -40.0);
+
+    for _ in 0..100 {
+      send(&ui, Key::PageDown);
+    }
+    let bottom = ui.get_dialog_scroll();
+    assert!(bottom < -80.0, "{bottom}");
+    send(&ui, "j");
+    send(&ui, Key::PageDown);
+    assert_eq!(ui.get_dialog_scroll(), bottom, "already at the bottom");
+    send(&ui, Key::PageUp);
+    assert!(ui.get_dialog_scroll() > bottom);
+  }
+
+  /// A left click at `x`, `y`, in logical pixels.
+  fn click(ui: &AppWindow, x: f32, y: f32) {
+    use slint::platform::PointerEventButton;
+    let position = slint::LogicalPosition::new(x, y);
+    ui.window()
+      .dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+      position,
+      button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+      position,
+      button: PointerEventButton::Left,
+    });
+  }
+
+  #[test]
+  fn a_closed_confirmation_leaves_the_mouse_to_the_window() {
+    let ui = window(960);
+    rows(&ui, 10);
+    assert_eq!(ui.get_area(), Area::Search);
+    click(&ui, 100.0, 300.0);
+    assert_eq!(ui.get_area(), Area::List, "the click reached a row");
+  }
+
+  #[test]
+  fn an_open_confirmation_keeps_the_mouse_from_the_window() {
+    let ui = window(960);
+    rows(&ui, 10);
+    open_dialog(&ui, "Install Package 0?", PlanSummary::default(), "Install");
+    click(&ui, 100.0, 300.0);
+    assert_eq!(ui.get_area(), Area::Search, "the click reached no row");
+  }
+
+  #[test]
+  fn a_short_confirmation_does_not_scroll() {
+    let ui = long_confirmation(2, 640);
+    send(&ui, "j");
+    send(&ui, Key::PageDown);
+    assert_eq!(ui.get_dialog_scroll(), 0.0);
+  }
+
+  #[test]
+  fn a_new_confirmation_starts_at_its_top() {
+    let ui = long_confirmation(60, 320);
+    send(&ui, Key::PageDown);
+    assert!(ui.get_dialog_scroll() < 0.0);
+    ui.set_dialog_open(false);
+    open_dialog(&ui, "Remove Package 1?", PlanSummary::default(), "Remove");
+    assert_eq!(ui.get_dialog_scroll(), 0.0);
+  }
+
+  #[test]
+  fn scrolling_a_confirmation_answers_nothing() {
+    let ui = long_confirmation(60, 320);
+    let answered = counter();
+    ui.on_dialog_accepted({
+      let answered = answered.clone();
+      move || answered.set(answered.get() + 1)
+    });
+    ui.on_dialog_dismissed({
+      let answered = answered.clone();
+      move || answered.set(answered.get() + 1)
+    });
+    for key in [Key::DownArrow, Key::UpArrow, Key::PageDown, Key::PageUp] {
+      send(&ui, key);
+    }
+    send(&ui, "j");
+    send(&ui, "k");
+    assert_eq!(answered.get(), 0);
+    assert!(ui.get_dialog_open());
   }
 
   /// A package offering `offered`, installed by name in `installed` (none:

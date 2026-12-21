@@ -59,6 +59,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Shift+A` | On Installed: remove what nothing needs (`autoremove`) |
 | `1` `2` `3` | In the details: tick CLAP, VST3, LV2 |
 | `Enter` / `y`, `Esc` / `n` | Confirm or cancel what is about to be done |
+| `j` `k`, `↑` `↓`, `PgUp` `PgDn` | In a confirmation: scroll a plan longer than the window |
 | `Alt+C` `Alt+V` `Alt+L` `Alt+B` | Filter by CLAP, VST3, LV2, library |
 | `Alt+G`, `Alt+K` | Next category, next kind |
 | `Alt+I` | Installed, not installed, or both |
@@ -114,7 +115,9 @@ installed it.
 
 ## Confirmations
 
-Installing, removing and upgrading show what they will do and ask first.
+Installing, removing and upgrading show what they will do and ask first. A
+plan longer than the window scrolls, with the mouse or the keys above, and
+the title and the buttons stay in view.
 
 Upgrading and removing what nothing needs carry out the plan that was shown,
 not one worked out again after the answer: a package installed, or left

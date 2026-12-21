@@ -73,6 +73,10 @@ about.
   it without a word.
 - In the desktop app, opening the Settings page no longer says "Settings
   saved".
+- In the desktop app, a confirmation longer than the window scrolls, with
+  the mouse or `↑ ↓ j k PgUp PgDn`, and keeps its title and buttons in view.
+  Its buttons were pushed out of the window, so a long plan could only be
+  answered from the keyboard.
 
 ## [0.9.0] — 2026-12-19
 
