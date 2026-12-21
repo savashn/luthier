@@ -177,8 +177,9 @@ pub enum Answer {
   Settings {
     locations: Result<Vec<LocationSummary>>,
     formats: Result<Option<Vec<Format>>>,
-    /// Why the change asked for was refused, if it was.
-    refused: Option<String>,
+    /// The change asked for: made, or refused and why. `None` when the
+    /// settings were only read.
+    change: Option<std::result::Result<(), String>>,
   },
   Info {
     generation: u64,
@@ -879,6 +880,7 @@ fn storage(options: &Options) -> Result<Storage> {
 }
 
 fn settings(options: &Options, request: Request) -> Answer {
+  let changing = !matches!(request, Request::Settings);
   let storage = match storage(options) {
     Ok(storage) => storage,
     Err(e) => {
@@ -886,23 +888,23 @@ fn settings(options: &Options, request: Request) -> Answer {
       return Answer::Settings {
         locations: Err(e),
         formats: Ok(None),
-        refused: Some(message),
+        change: changing.then_some(Err(message)),
       };
     }
   };
-  let refused = match request {
+  let change = match request {
     Request::SetLocation {
       kind,
       path: Some(path),
-    } => storage.set(kind, &path).err(),
-    Request::SetLocation { kind, path: None } => storage.reset(kind).err(),
-    Request::SetFormats { formats } => storage.set_formats(formats).err(),
+    } => Some(storage.set(kind, &path).map(drop)),
+    Request::SetLocation { kind, path: None } => Some(storage.reset(kind).map(drop)),
+    Request::SetFormats { formats } => Some(storage.set_formats(formats).map(drop)),
     _ => None,
   };
   Answer::Settings {
     locations: storage.show(),
     formats: storage.formats(),
-    refused: refused.map(|e| e.to_string()),
+    change: change.map(|made| made.map_err(|e| e.to_string())),
   }
 }
 
@@ -1110,7 +1112,7 @@ mod tests {
     let Some(Answer::Settings {
       locations,
       formats,
-      refused,
+      change,
     }) = answers
       .into_iter()
       .find(|a| matches!(a, Answer::Settings { .. }))
@@ -1119,7 +1121,7 @@ mod tests {
     };
     assert_eq!(locations.unwrap().len(), LocationKind::ALL.len());
     assert_eq!(formats.unwrap(), None);
-    assert!(refused.unwrap().contains("not a directory"));
+    assert!(change.unwrap().unwrap_err().contains("not a directory"));
   }
 
   #[test]
@@ -1794,5 +1796,30 @@ mod tests {
     assert!(dependency("lib"));
     assert!(!dependency("app"), "installed by name");
     assert!(!dependency("other"), "not installed");
+  }
+
+  /// What a settings request is answered with, from a scratch root.
+  fn settings_answer(request: Request) -> Option<std::result::Result<(), String>> {
+    let root = tempfile::tempdir().unwrap();
+    ask(options(root.path()), vec![request])
+      .into_iter()
+      .find_map(|answer| match answer {
+        Answer::Settings { change, .. } => Some(change),
+        _ => None,
+      })
+      .expect("a settings answer")
+  }
+
+  #[test]
+  fn reading_the_settings_reports_no_change() {
+    assert_eq!(settings_answer(Request::Settings), None);
+  }
+
+  #[test]
+  fn a_change_of_settings_made_is_reported_as_made() {
+    let change = settings_answer(Request::SetFormats {
+      formats: Some(BTreeSet::from([Format::Clap])),
+    });
+    assert_eq!(change, Some(Ok(())));
   }
 }

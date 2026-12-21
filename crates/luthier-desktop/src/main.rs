@@ -719,7 +719,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Settings {
       locations,
       formats,
-      refused,
+      change,
     } => {
       match locations {
         Ok(locations) => {
@@ -762,9 +762,11 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           .into(),
         );
       }
-      match refused {
-        Some(reason) => set_status(ui, front, &reason),
-        None => set_status(ui, front, "Settings saved"),
+      match change {
+        Some(Ok(())) => set_status(ui, front, "Settings saved"),
+        Some(Err(reason)) => set_status(ui, front, &reason),
+        // Only read: nothing was saved, and the status says what it said.
+        None => {}
       }
     }
     Answer::Info {
@@ -1840,6 +1842,40 @@ mod tests {
       ctrl(&ui, "q");
       assert_eq!(quits.get(), quit, "with nothing running, Ctrl+Q quits");
     }
+  }
+
+  fn settings_answer(change: Option<std::result::Result<(), String>>) -> Answer {
+    Answer::Settings {
+      locations: Ok(Vec::new()),
+      formats: Ok(None),
+      change,
+    }
+  }
+
+  #[test]
+  fn opening_the_settings_does_not_say_they_were_saved() {
+    let ui = window(960);
+    let front = front();
+    set_status(&ui, &front, "Ready");
+    apply(&ui, settings_answer(None), &front);
+    assert_eq!(ui.get_status(), "Ready");
+  }
+
+  #[test]
+  fn a_change_of_settings_made_says_they_were_saved() {
+    let ui = window(960);
+    let front = front();
+    apply(&ui, settings_answer(Some(Ok(()))), &front);
+    assert_eq!(ui.get_status(), "Settings saved");
+  }
+
+  #[test]
+  fn a_change_of_settings_refused_says_why() {
+    let ui = window(960);
+    let front = front();
+    let why = "/mnt/x is not a directory";
+    apply(&ui, settings_answer(Some(Err(why.into()))), &front);
+    assert_eq!(ui.get_status(), why);
   }
 
   /// A package offering `offered`, installed by name in `installed` (none:

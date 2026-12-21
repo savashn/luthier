@@ -71,6 +71,8 @@ about.
 - In the desktop app, quitting with `Ctrl+Q` or the window's close button
   while an install, removal or upgrade runs asks first, instead of stopping
   it without a word.
+- In the desktop app, opening the Settings page no longer says "Settings
+  saved".
 
 ## [0.9.0] — 2026-12-19
 
