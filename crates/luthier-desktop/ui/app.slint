@@ -212,6 +212,10 @@ export component AppWindow inherits Window {
     in property <string> dialog-refusal;
     in property <string> dialog-confirm;
 
+    // Asked before quitting while a job runs.
+    in-out property <bool> quit-open;
+    callback quit-confirmed();
+
     // A newer Luthier: what to say of it, and whether this window can
     // install it, which only an AppImage's can.
     in property <string> luthier-notice;
@@ -355,7 +359,17 @@ export component AppWindow inherits Window {
         // keyboard is. Anything not handled goes on to the widget, so typing
         // into the search field is never intercepted.
         capture-key-pressed(event) => {
-            // A confirmation takes every key until it is answered.
+            // Quitting while a job runs is asked first, and the question
+            // takes every key until it is answered.
+            if root.quit-open {
+                if event.text == Key.Escape || event.text == "n" {
+                    root.quit-open = false;
+                } else if event.text == Key.Return || event.text == "y" {
+                    root.quit-confirmed();
+                }
+                return accept;
+            }
+            // So does a confirmation.
             if root.dialog-open {
                 if event.text == Key.Escape || event.text == "n" {
                     root.dialog-dismissed();
@@ -975,6 +989,52 @@ export component AppWindow inherits Window {
                             text: root.dialog-confirm + " (Enter)";
                             primary: true;
                             clicked => { root.dialog-accepted(); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.quit-open: Rectangle {
+            background: #00000088;
+            TouchArea {}
+            Rectangle {
+                width: min(parent.width - 32px, 480px);
+                height: min(parent.height - 32px, quit-question.preferred-height);
+                border-radius: 8px;
+                background: Palette.background;
+                border-width: 1px;
+                border-color: Palette.border;
+                quit-question := VerticalLayout {
+                    padding: 20px;
+                    spacing: 8px;
+                    Text {
+                        text: "Quit before it is done?";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.job-label;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Quitting stops it now. What it finished stays installed. A package it was in the middle of placing is rolled back by Luthier's next install or upgrade, and a download it stopped resumes then.";
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Button {
+                            text: "Keep working (Esc)";
+                            clicked => { root.quit-open = false; }
+                        }
+                        Button {
+                            text: "Quit anyway (Enter)";
+                            primary: true;
+                            clicked => { root.quit-confirmed(); }
                         }
                     }
                 }

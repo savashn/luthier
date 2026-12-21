@@ -65,7 +65,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Alt+0` | Clear the filters |
 | `Ctrl+R`, `F5` | Update the package lists (`luthier update`) |
 | `Ctrl+U` | Upgrade Luthier, when a new one is out and this is the AppImage |
-| `Ctrl+Q` | Quit |
+| `Ctrl+Q` | Quit; while an install, removal or upgrade runs, asks first |
 | `F1`, `?` | The list of keys |
 
 Letters are commands only in the list and the details. In the search field
@@ -136,6 +136,15 @@ how it came to be installed:
   brought it goes. Nothing is downloaded or placed, so nothing is asked; the
   status line says it was done.
 
+## Quitting
+
+`Ctrl+Q` and the window's close button quit at once, unless an install,
+removal or upgrade is under way: then they ask first. Quitting stops it. What it finished
+stays installed; a package it was in the middle of placing is rolled back by
+Luthier's next install or upgrade, from the window or the command line, and
+a download it stopped resumes then. If the job finishes while the question
+is open, the question closes.
+
 ## Formats
 
 The details tick what the package is installed in, or for one not installed
@@ -148,8 +157,7 @@ choice at all: the package keeps getting whatever it offers.
 ## Not yet
 
 - Progress shows the download only, and a run cannot be cancelled from the
-  window: stopping between two packages is safe, in the middle of one is not
-  yet defined.
+  window, only interrupted by quitting (above).
 - `export`, `import`, `pin` and `verify` are the command line's.
 - Building a session is repeated from the `luthier` crate; it belongs in
   `luthier_core::api`.

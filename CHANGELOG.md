@@ -68,6 +68,9 @@ about.
   question or a download, as `luthier install` does. The window never
   recorded it, so removing what nothing needs could later remove a package
   the user had asked for.
+- In the desktop app, quitting with `Ctrl+Q` or the window's close button
+  while an install, removal or upgrade runs asks first, instead of stopping
+  it without a word.
 
 ## [0.9.0] — 2026-12-19
 

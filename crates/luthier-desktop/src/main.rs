@@ -397,7 +397,7 @@ fn main() -> Result<(), slint::PlatformError> {
       });
     }
   });
-  ui.on_quit(|| {
+  handle_quitting(&ui, || {
     let _ = slint::quit_event_loop();
   });
 
@@ -867,7 +867,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       }
     }
     Answer::LuthierUpgraded(result) => {
-      ui.set_job_running(false);
+      job_finished(ui);
       match result {
         Ok(version) => {
           let said = format!("Luthier {version} is installed. It runs from the next start.");
@@ -898,7 +898,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       }
     },
     Answer::Done { result } => {
-      ui.set_job_running(false);
+      job_finished(ui);
       match result {
         Ok(said) => set_status(ui, front, &said),
         Err(e) => set_status(ui, front, &format!("Failed: {e}")),
@@ -906,6 +906,50 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       request_page(ui, front);
       request_detail(ui, front);
     }
+  }
+}
+
+/// The job under way ended, one way or the other: a question about
+/// quitting before it did is answered.
+fn job_finished(ui: &AppWindow) {
+  ui.set_job_running(false);
+  ui.set_quit_open(false);
+}
+
+/// Quitting, by Ctrl+Q or by the window's close button: at once, or while a
+/// job runs only once the user says so. `quit` ends the program.
+///
+/// Stopping an install half way corrupts nothing: what it finished stays,
+/// and core rolls back the package it was placing on the next install or
+/// upgrade (`install::recover_interrupted`). But that package's work is
+/// lost, and nobody should lose it without a word.
+fn handle_quitting(ui: &AppWindow, quit: impl Fn() + Clone + 'static) {
+  ui.on_quit({
+    let weak = ui.as_weak();
+    let quit = quit.clone();
+    move || {
+      if weak.upgrade().is_some_and(|ui| may_quit(&ui)) {
+        quit();
+      }
+    }
+  });
+  ui.on_quit_confirmed(quit);
+  ui.window().on_close_requested({
+    let weak = ui.as_weak();
+    move || match weak.upgrade() {
+      Some(ui) if !may_quit(&ui) => slint::CloseRequestResponse::KeepWindowShown,
+      _ => slint::CloseRequestResponse::HideWindow,
+    }
+  });
+}
+
+/// Whether the window may go now; while a job runs it asks first.
+fn may_quit(ui: &AppWindow) -> bool {
+  if ui.get_job_running() {
+    ui.set_quit_open(true);
+    false
+  } else {
+    true
   }
 }
 
@@ -1687,6 +1731,114 @@ mod tests {
       selected: Arc::default(),
       pending: Arc::default(),
       location: "".into(),
+    }
+  }
+
+  /// A window wired to quit as the program is, counting each time it would.
+  fn quitting_window() -> (AppWindow, Rc<Cell<u32>>) {
+    let ui = window(960);
+    let quits = counter();
+    handle_quitting(&ui, {
+      let quits = quits.clone();
+      move || quits.set(quits.get() + 1)
+    });
+    (ui, quits)
+  }
+
+  #[test]
+  fn ctrl_q_quits_at_once_with_nothing_running() {
+    let (ui, quits) = quitting_window();
+    ctrl(&ui, "q");
+    assert_eq!(quits.get(), 1);
+    assert!(!ui.get_quit_open());
+  }
+
+  #[test]
+  fn ctrl_q_during_a_job_asks_before_quitting() {
+    let (ui, quits) = quitting_window();
+    ui.set_job_running(true);
+    ctrl(&ui, "q");
+    assert_eq!(quits.get(), 0);
+    assert!(ui.get_quit_open());
+  }
+
+  #[test]
+  fn closing_the_window_with_nothing_running_closes_it() {
+    let (ui, _) = quitting_window();
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(!ui.window().is_visible());
+  }
+
+  #[test]
+  fn closing_the_window_during_a_job_asks_before_closing() {
+    let (ui, quits) = quitting_window();
+    ui.set_job_running(true);
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(ui.window().is_visible());
+    assert!(ui.get_quit_open());
+    assert_eq!(quits.get(), 0);
+  }
+
+  #[test]
+  fn enter_or_y_in_the_quit_question_quits() {
+    let (ui, quits) = quitting_window();
+    ui.set_job_running(true);
+    for (key, quit) in [(SharedString::from(Key::Return), 1), ("y".into(), 2)] {
+      ctrl(&ui, "q");
+      send(&ui, key.clone());
+      assert_eq!(quits.get(), quit, "{key:?}");
+    }
+  }
+
+  #[test]
+  fn escape_or_n_in_the_quit_question_keeps_working() {
+    let (ui, quits) = quitting_window();
+    ui.set_job_running(true);
+    for key in [SharedString::from(Key::Escape), "n".into()] {
+      ui.window().dispatch_event(WindowEvent::CloseRequested);
+      assert!(ui.get_quit_open(), "{key:?}");
+      send(&ui, key.clone());
+      assert!(!ui.get_quit_open(), "{key:?}");
+      assert!(ui.window().is_visible(), "{key:?}");
+    }
+    assert_eq!(quits.get(), 0);
+  }
+
+  #[test]
+  fn the_quit_question_takes_every_key_until_answered() {
+    let (ui, _) = quitting_window();
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    ui.set_job_running(true);
+    ctrl(&ui, "q");
+    send(&ui, "j");
+    send(&ui, Key::F1);
+    assert_eq!(ui.get_current(), 0, "the list does not move under it");
+    assert!(!ui.get_help_open());
+    assert!(ui.get_quit_open());
+  }
+
+  #[test]
+  fn the_quit_question_closes_when_the_job_ends() {
+    let front = front();
+    let (ui, quits) = quitting_window();
+    for (done, quit) in [
+      (
+        Answer::Done {
+          result: Ok("Installed Kick 1.0.0 as clap".into()),
+        },
+        1,
+      ),
+      (Answer::LuthierUpgraded(Ok("0.9.1".into())), 2),
+    ] {
+      ui.set_job_running(true);
+      ctrl(&ui, "q");
+      assert!(ui.get_quit_open());
+      apply(&ui, done, &front);
+      assert!(!ui.get_quit_open());
+      assert_eq!(quits.get(), quit - 1, "ending the job is not an answer");
+      ctrl(&ui, "q");
+      assert_eq!(quits.get(), quit, "with nothing running, Ctrl+Q quits");
     }
   }
 
