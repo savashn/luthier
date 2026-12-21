@@ -148,12 +148,14 @@ pub enum Job {
   Autoremove(Box<RemovalPlan>),
 }
 
-/// The answer to a plan asked for: what the confirmation shows, and what
-/// confirming it runs.
+/// The answer to a plan asked for.
 #[derive(Debug, Clone)]
-pub struct Planned {
-  pub summary: PlanSummary,
-  pub job: Job,
+pub enum Planned {
+  /// For the user to confirm, and `job` to run once they do.
+  Ask { summary: PlanSummary, job: Job },
+  /// Done already, as said: marking a package as asked for by name places
+  /// nothing, so nothing was asked, as `luthier install` asks nothing.
+  Recorded(String),
 }
 
 #[derive(Debug)]
@@ -182,6 +184,8 @@ pub enum Answer {
     generation: u64,
     // Boxed: a package's details dwarf every other answer.
     info: Result<Box<PackageInfo>>,
+    /// Installed, and as a dependency rather than by name.
+    dependency: bool,
     warnings: Vec<String>,
   },
   /// A refresh finished; what the window shows may have changed.
@@ -315,10 +319,11 @@ impl Batch {
       _ => {}
     }
     if let Some(Request::Info { generation, id }) = self.info {
-      let (info, warnings) = info(options, &id).await;
+      let (info, dependency, warnings) = info(options, &id).await;
       deliver(Answer::Info {
         generation,
         info,
+        dependency,
         warnings,
       });
     }
@@ -406,23 +411,30 @@ fn named(session: &Session, raw: &str) -> Result<Vec<luthier_manifest::PackageId
 /// An install or upgrade plan as lines for the confirmation.
 fn install_summary(plan: &InstallPlan) -> PlanSummary {
   let mut lines: Vec<String> = plan
-    .actionable()
-    .map(|step| {
-      let formats = if step.formats.is_empty() {
-        String::new()
-      } else {
-        format!(" as {}", step.formats.join(", "))
-      };
-      let size = step
-        .download_bytes
-        .map(|b| format!(", {}", human_bytes(b)))
-        .unwrap_or_default();
+    .marked_requested
+    .iter()
+    .map(|id| {
       format!(
-        "{} {}: {}{formats}{size}",
-        step.name, step.version, step.action
+        "{id} is installed as a dependency; asking for it by name records it as asked \
+         for, so removing what nothing needs keeps it"
       )
     })
     .collect();
+  lines.extend(plan.actionable().map(|step| {
+    let formats = if step.formats.is_empty() {
+      String::new()
+    } else {
+      format!(" as {}", step.formats.join(", "))
+    };
+    let size = step
+      .download_bytes
+      .map(|b| format!(", {}", human_bytes(b)))
+      .unwrap_or_default();
+    format!(
+      "{} {}: {}{formats}{size}",
+      step.name, step.version, step.action
+    )
+  }));
   let total = plan.total_download_bytes();
   if total > 0 {
     lines.push(format!("Download: {}", human_bytes(total)));
@@ -487,6 +499,23 @@ fn overwritten(session: &Session, plan: &InstallPlan) -> Result<Vec<String>> {
   Ok(lines)
 }
 
+/// What marking packages as asked for by name did.
+fn marked_said(marked: &[InstalledSummary]) -> String {
+  if marked.is_empty() {
+    return "Nothing to do".into();
+  }
+  marked
+    .iter()
+    .map(|p| {
+      format!(
+        "{} {} is now kept as asked for by name; removing what nothing needs leaves it",
+        p.name, p.version
+      )
+    })
+    .collect::<Vec<_>>()
+    .join("   ·   ")
+}
+
 /// A removal plan as lines for the confirmation.
 fn removal_summary(plan: &RemovalPlan) -> PlanSummary {
   let mut lines = Vec::new();
@@ -549,18 +578,29 @@ async fn plan(
     Action::Install | Action::Reinstall => {
       let force = action == Action::Reinstall;
       let plan = session.plan_install(&ids, force)?;
+      // Asked for by name, so no longer a dependency `autoremove` may
+      // take; with nothing else to do that is recorded now, as `luthier
+      // install` does, and nothing is asked: it places nothing.
+      if plan.refusal().is_none()
+        && plan.actionable().next().is_none()
+        && !plan.marked_requested.is_empty()
+      {
+        return Ok(Planned::Recorded(marked_said(
+          &session.record_marks(&plan)?,
+        )));
+      }
       let mut summary = install_summary(&plan);
       if force && summary.refusal.is_none() {
         summary.lines.extend(overwritten(&session, &plan)?);
       }
-      Planned {
+      Planned::Ask {
         summary,
         job: Job::Install { id, formats, force },
       }
     }
     Action::Upgrade => {
       let plan = session.plan_upgrade(&ids)?;
-      Planned {
+      Planned::Ask {
         summary: install_summary(&plan),
         job: Job::Upgrade {
           id,
@@ -568,13 +608,13 @@ async fn plan(
         },
       }
     }
-    Action::Remove => Planned {
+    Action::Remove => Planned::Ask {
       summary: removal_summary(&session.plan_remove(&ids)?),
       job: Job::Remove { id, formats },
     },
     Action::Autoremove => {
       let plan = session.plan_autoremove()?;
-      Planned {
+      Planned::Ask {
         summary: removal_summary(&plan),
         job: Job::Autoremove(Box::new(plan)),
       }
@@ -931,22 +971,33 @@ async fn image(options: &Options, raw: &str) -> Option<PathBuf> {
   session.image(&id).await.ok().flatten()
 }
 
-async fn info(options: &Options, raw: &str) -> (Result<Box<PackageInfo>>, Vec<String>) {
+/// The details of `raw`, whether it is installed as a dependency rather than
+/// by name, and what fetching its document warned of.
+async fn info(options: &Options, raw: &str) -> (Result<Box<PackageInfo>>, bool, Vec<String>) {
   let session = match session(options) {
     Ok(session) => session,
-    Err(e) => return (Err(e), Vec::new()),
+    Err(e) => return (Err(e), false, Vec::new()),
   };
   // A package the listing carries in summary has its own document fetched
   // here, exactly as `luthier info` does; core decides whether it must.
   let warnings = match session.prepare(Prepare::Info(raw)).await {
     Ok(warnings) => warnings,
-    Err(e) => return (Err(e), Vec::new()),
+    Err(e) => return (Err(e), false, Vec::new()),
   };
-  let info = session
-    .parse_id(raw)
-    .and_then(|id| session.info(&id))
-    .map(Box::new);
-  (info, warnings)
+  let id = match session.parse_id(raw) {
+    Ok(id) => id,
+    Err(e) => return (Err(e), false, warnings),
+  };
+  let info = session.info(&id).map(Box::new);
+  // What `luthier list` says of it: what installing it again would do
+  // depends on it, and the details do not carry it.
+  let dependency = info
+    .as_ref()
+    .is_ok_and(|info| info.installed_version.is_some())
+    && session
+      .installed(std::slice::from_ref(&id))
+      .is_ok_and(|installed| installed.iter().any(|p| p.reason == "dependency"));
+  (info, dependency, warnings)
 }
 
 #[cfg(test)]
@@ -1375,19 +1426,24 @@ mod tests {
     )
   }
 
-  /// What the confirmation of `action` on `id` would show, and what
-  /// confirming it runs.
-  fn plan_of(options: &Options, action: Action, id: &str) -> (PlanSummary, Job) {
+  /// The answer to asking for the plan of `action` on `id`.
+  fn planned(options: &Options, action: Action, id: &str) -> Planned {
     plan_answers_in(options, action, id, None)
       .into_iter()
       .find_map(|answer| match answer {
-        Answer::Plan { plan, .. } => {
-          let Planned { summary, job } = plan.expect("a plan");
-          Some((summary, job))
-        }
+        Answer::Plan { plan, .. } => Some(plan.expect("a plan")),
         _ => None,
       })
       .expect("an answer to the plan")
+  }
+
+  /// What the confirmation of `action` on `id` would show, and what
+  /// confirming it runs.
+  fn plan_of(options: &Options, action: Action, id: &str) -> (PlanSummary, Job) {
+    match planned(options, action, id) {
+      Planned::Ask { summary, job } => (summary, job),
+      other => panic!("nothing to confirm: {other:?}"),
+    }
   }
 
   /// Runs `job` as the user confirmed it; what the window says.
@@ -1616,7 +1672,7 @@ mod tests {
       .into_iter()
       .find_map(|answer| match answer {
         Answer::Plan {
-          plan: Ok(Planned { job, .. }),
+          plan: Ok(Planned::Ask { job, .. }),
           ..
         } => Some(job),
         _ => None,
@@ -1633,5 +1689,110 @@ mod tests {
       ),
       "{job:?}"
     );
+  }
+
+  #[test]
+  fn keeping_a_dependency_is_recorded_without_a_question_or_a_download() {
+    let source = Source::new();
+    source.publish("lib", &["1.0.0"], &[]);
+    source.publish("app", &["1.0.0"], &["lib"]);
+    source.install("app");
+
+    let answers = plan_answers_in(&source.options(), Action::Install, "lib", None);
+    assert!(
+      !answers.iter().any(|a| matches!(a, Answer::Progress { .. })),
+      "{answers:?}"
+    );
+    let said = answers
+      .into_iter()
+      .find_map(|answer| match answer {
+        Answer::Plan {
+          plan: Ok(Planned::Recorded(said)),
+          ..
+        } => Some(said),
+        _ => None,
+      })
+      .expect("recorded, not asked");
+    assert!(said.contains("LIB 1.0.0 is now kept"), "{said}");
+    assert_eq!(source.installed()["lib"].1, "explicit");
+  }
+
+  #[test]
+  fn a_kept_dependency_outlives_the_package_that_brought_it() {
+    let source = Source::new();
+    source.publish("lib", &["1.0.0"], &[]);
+    source.publish("app", &["1.0.0"], &["lib"]);
+    source.install("app");
+
+    planned(&source.options(), Action::Install, "lib");
+    source.remove("app");
+
+    let (shown, _) = plan_of(&source.options(), Action::Autoremove, "");
+    assert!(shown.nothing_to_do, "{shown:?}");
+  }
+
+  #[test]
+  fn a_plan_that_installs_and_marks_says_both() {
+    let plan = InstallPlan {
+      steps: vec![luthier_core::api::InstallStep {
+        id: "core".into(),
+        name: "Core".into(),
+        version: "1.0.0".into(),
+        action: "install".into(),
+        reason: "dependency".into(),
+        download_bytes: None,
+        formats: vec!["clap".into()],
+        offered: vec!["clap".into()],
+      }],
+      marked_requested: vec![luthier_manifest::PackageId::new("lib").unwrap()],
+      ..InstallPlan::default()
+    };
+    let summary = install_summary(&plan);
+    assert!(
+      summary
+        .lines
+        .iter()
+        .any(|l| l.starts_with("lib is installed as a dependency")),
+      "{summary:?}"
+    );
+    assert!(
+      summary
+        .lines
+        .iter()
+        .any(|l| l.starts_with("Core 1.0.0: install")),
+      "{summary:?}"
+    );
+  }
+
+  #[test]
+  fn the_details_say_whether_a_package_is_installed_as_a_dependency() {
+    let source = Source::new();
+    source.publish("lib", &["1.0.0"], &[]);
+    source.publish("app", &["1.0.0"], &["lib"]);
+    source.publish("other", &["1.0.0"], &[]);
+    source.install("app");
+
+    let dependency = |id: &str| {
+      ask(
+        source.options(),
+        vec![Request::Info {
+          generation: 1,
+          id: id.into(),
+        }],
+      )
+      .into_iter()
+      .find_map(|answer| match answer {
+        Answer::Info {
+          info: Ok(_),
+          dependency,
+          ..
+        } => Some(dependency),
+        _ => None,
+      })
+      .expect("details")
+    };
+    assert!(dependency("lib"));
+    assert!(!dependency("app"), "installed by name");
+    assert!(!dependency("other"), "not installed");
   }
 }

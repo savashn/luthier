@@ -63,6 +63,11 @@ about.
   which puts back the changed or deleted files of the package and of what it
   needs. The confirmation lists the files that differ from what was
   installed, since what was changed in them is lost.
+- In the desktop app, a package installed as a dependency offers Keep
+  instead of Reinstall, which records it as asked for by name, without a
+  question or a download, as `luthier install` does. The window never
+  recorded it, so removing what nothing needs could later remove a package
+  the user had asked for.
 
 ## [0.9.0] — 2026-12-19
 

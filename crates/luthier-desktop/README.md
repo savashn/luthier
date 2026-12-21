@@ -53,7 +53,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Home` `End`, `g` `G` | First, last |
 | `Enter`, `→`, `l` | Details of the selected package |
 | `Esc`, `←`, `h` | Back; in the search field, clear it |
-| `i` | Install the selected package, apply the formats ticked or reinstall it (below) |
+| `i` | Install the selected package, apply the formats ticked, reinstall it or keep it (below) |
 | `x`, `Delete` | Remove it |
 | `u`, `Shift+U` | On Updates: upgrade the selected package; upgrade everything |
 | `Shift+A` | On Installed: remove what nothing needs (`autoremove`) |
@@ -123,12 +123,18 @@ meanwhile is said to be gone.
 
 ## Installing again
 
-With a package installed in the formats ticked, the button and `i`
-reinstall it, as `luthier install --force`: that places the package and what
-it needs again, which puts back any of their files that were changed or
-deleted, and takes the newest release, as an install does. The confirmation
-lists the files that differ from what was installed, since what was changed
-in them is lost.
+With a package installed in the formats ticked, the button and `i` depend on
+how it came to be installed:
+
+- **Reinstall**, for one installed by name, is `luthier install --force`: it
+  places the package and what it needs again, which puts back any of their
+  files that were changed or deleted, and takes the newest release, as an
+  install does. The confirmation lists the files that differ from what was
+  installed, since what was changed in them is lost.
+- **Keep**, for one installed as a dependency, records it as asked for by
+  name, so removing what nothing needs leaves it when the package that
+  brought it goes. Nothing is downloaded or placed, so nothing is asked; the
+  status line says it was done.
 
 ## Formats
 

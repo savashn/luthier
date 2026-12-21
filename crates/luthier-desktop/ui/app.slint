@@ -196,6 +196,9 @@ export component AppWindow inherits Window {
     in property <image> picture;
     in property <bool> has-picture;
     in property <bool> detail-installed;
+    // Installed as a dependency rather than by name: `i` keeps it, which
+    // records it as asked for, rather than reinstalling it.
+    in property <bool> detail-dependency;
     in property <bool> ticks-differ;
     in-out property <bool> tick-clap;
     in-out property <bool> tick-vst3;
@@ -730,6 +733,7 @@ export component AppWindow inherits Window {
                                     Button {
                                         text: !root.detail-installed ? "Install (i)"
                                             : root.ticks-differ ? "Apply formats (i)"
+                                            : root.detail-dependency ? "Keep (i)"
                                             : "Reinstall (i)";
                                         primary: !root.detail-installed || root.ticks-differ;
                                         enabled: !root.job-running;
@@ -1007,7 +1011,7 @@ export component AppWindow inherits Window {
                     Shortcut { keys: "Home End  g G"; action: "First, last"; }
                     Shortcut { keys: "Enter  →  l"; action: "Details of the selected package"; }
                     Shortcut { keys: "Esc  ←  h"; action: "Back"; }
-                    Shortcut { keys: "i"; action: "Install, apply the formats ticked, reinstall"; }
+                    Shortcut { keys: "i"; action: "Install, apply the formats ticked, reinstall, keep"; }
                     Shortcut { keys: "x  Delete"; action: "Remove the package"; }
                     Shortcut { keys: "u  Shift+U"; action: "Upgrade it (Updates page); upgrade all"; }
                     Shortcut { keys: "Shift+A"; action: "Remove what nothing needs (Installed page)"; }

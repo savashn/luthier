@@ -76,6 +76,8 @@ struct Selected {
   /// Plugin formats ticked when it was shown, before anyone touched them.
   shown: BTreeSet<Format>,
   is_installed: bool,
+  /// Installed as a dependency rather than by name.
+  dependency: bool,
 }
 
 /// What a confirmation shows, run once confirmed.
@@ -452,8 +454,8 @@ fn ticked(ui: &AppWindow, selected: &Selected) -> BTreeSet<Format> {
   .collect()
 }
 
-/// Install, or with the package installed apply the formats ticked or
-/// reinstall it; this asks for the plan.
+/// Install, or with the package installed apply the formats ticked,
+/// reinstall it, or keep it; this asks for the plan.
 fn request_install(ui: &AppWindow, front: &Front) {
   let selected = front.selected();
   if selected.id.is_empty() {
@@ -468,8 +470,9 @@ fn request_install(ui: &AppWindow, front: &Front) {
 /// What `i` asks of `selected` with `ticks` ticked, and in which formats;
 /// `None` with nothing ticked. What the ticks ask for is core's to say
 /// (`formats::from_ticks`). Asking for an installed package in the formats
-/// it has is a reinstall, as `install --force`, which is what the button
-/// says.
+/// it has is what the button says: installed by name, a reinstall, as
+/// `install --force`; installed as a dependency, keeping it, which an
+/// install that is not forced records without placing anything.
 fn install_request(
   selected: &Selected,
   ticks: &BTreeSet<Format>,
@@ -482,7 +485,9 @@ fn install_request(
   ) {
     Ticked::Nothing => None,
     Ticked::Remove(taking) => Some((Action::Remove, Some(taking))),
-    Ticked::Install(None) if selected.is_installed => Some((Action::Reinstall, None)),
+    Ticked::Install(None) if selected.is_installed && !selected.dependency => {
+      Some((Action::Reinstall, None))
+    }
     Ticked::Install(formats) => Some((Action::Install, formats)),
   }
 }
@@ -593,7 +598,7 @@ fn plugin_formats(names: &[String]) -> BTreeSet<Format> {
     .collect()
 }
 
-fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo) {
+fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo, dependency: bool) {
   let selected = Selected {
     id: info.id.clone(),
     name: info.name.clone(),
@@ -601,6 +606,7 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo) {
     installed: plugin_formats(&info.installed_formats),
     shown: plugin_formats(&info.shown_formats),
     is_installed: info.installed_version.is_some(),
+    dependency,
   };
   ui.set_offers_clap(selected.offered.contains(&Format::Clap));
   ui.set_offers_vst3(selected.offered.contains(&Format::Vst3));
@@ -612,6 +618,7 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo) {
   ui.set_tick_lv2(ticks.contains(&Format::Lv2));
   ui.set_ticks_differ(false);
   ui.set_detail_installed(selected.is_installed);
+  ui.set_detail_dependency(selected.dependency);
   ui.set_detail(detail(info));
   ui.set_has_detail(true);
   // The picture comes after the details, and belongs to them: an answer
@@ -763,6 +770,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Info {
       generation,
       info,
+      dependency,
       warnings,
     } => {
       if !Generations::is_current(&front.generations.info, generation) {
@@ -772,7 +780,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         set_status(ui, front, &warnings.join("; "));
       }
       match info {
-        Ok(info) => show_detail(ui, front, &info),
+        Ok(info) => show_detail(ui, front, &info, dependency),
         Err(e) => {
           ui.set_has_detail(false);
           set_status(ui, front, &format!("No details: {e}"));
@@ -784,11 +792,20 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       action,
       plan,
     } => {
-      if !Generations::is_current(&front.generations.plan, generation) {
-        return;
-      }
+      let current = Generations::is_current(&front.generations.plan, generation);
       match plan {
-        Ok(Planned { mut summary, job }) => {
+        // Done already, so said and shown even if the window asked for
+        // another plan since: unlike a question, it cannot go stale.
+        Ok(Planned::Recorded(said)) => {
+          if current {
+            front.set_pending(None);
+          }
+          set_status(ui, front, &said);
+          request_page(ui, front);
+          request_detail(ui, front);
+        }
+        _ if !current => {}
+        Ok(Planned::Ask { mut summary, job }) => {
           let name = front
             .pending
             .lock()
@@ -1689,6 +1706,7 @@ mod tests {
       is_installed: !installed.is_empty(),
       offered,
       installed,
+      ..Selected::default()
     }
   }
 
@@ -1721,6 +1739,18 @@ mod tests {
     assert_eq!(
       install_request(&selected, &formats(&[Format::Clap])),
       Some((Action::Reinstall, None))
+    );
+  }
+
+  #[test]
+  fn i_keeps_a_dependency_rather_than_reinstalling_it() {
+    let selected = Selected {
+      dependency: true,
+      ..package(&[Format::Clap], &[Format::Clap])
+    };
+    assert_eq!(
+      install_request(&selected, &formats(&[Format::Clap])),
+      Some((Action::Install, None))
     );
   }
 
@@ -1767,7 +1797,7 @@ mod tests {
       Answer::Plan {
         generation,
         action: Action::Reinstall,
-        plan: Ok(Planned {
+        plan: Ok(Planned::Ask {
           summary: PlanSummary {
             lines: vec!["Kick 1.0.0: upgrade from 1.0.0".into()],
             ..PlanSummary::default()
@@ -1794,6 +1824,77 @@ mod tests {
   }
 
   #[test]
+  fn a_mark_recorded_is_said_and_asks_nothing() {
+    let ui = window(960);
+    let front = front();
+    let generation = planning(&front, "Lib");
+    let said = "LIB 1.0.0 is now kept as asked for by name";
+    apply(
+      &ui,
+      Answer::Plan {
+        generation,
+        action: Action::Install,
+        plan: Ok(Planned::Recorded(said.into())),
+      },
+      &front,
+    );
+    assert!(!ui.get_dialog_open());
+    assert_eq!(ui.get_status(), said);
+    assert!(front.pending.lock().unwrap().is_none());
+  }
+
+  #[test]
+  fn a_mark_recorded_is_said_after_the_window_moved_on() {
+    let ui = window(960);
+    let front = front();
+    let generation = planning(&front, "Lib");
+    planning(&front, "Kick");
+    let said = "LIB 1.0.0 is now kept as asked for by name";
+    apply(
+      &ui,
+      Answer::Plan {
+        generation,
+        action: Action::Install,
+        plan: Ok(Planned::Recorded(said.into())),
+      },
+      &front,
+    );
+    assert_eq!(ui.get_status(), said);
+    assert!(
+      matches!(
+        front.pending.lock().unwrap().as_ref(),
+        Some(Pending::Planning { name }) if name == "Kick"
+      ),
+      "the plan asked for later is still awaited"
+    );
+  }
+
+  #[test]
+  fn a_question_answered_after_the_window_moved_on_is_not_shown() {
+    let ui = window(960);
+    let front = front();
+    let generation = planning(&front, "Lib");
+    planning(&front, "Kick");
+    apply(
+      &ui,
+      Answer::Plan {
+        generation,
+        action: Action::Install,
+        plan: Ok(Planned::Ask {
+          summary: PlanSummary::default(),
+          job: Job::Install {
+            id: "lib".into(),
+            formats: None,
+            force: false,
+          },
+        }),
+      },
+      &front,
+    );
+    assert!(!ui.get_dialog_open());
+  }
+
+  #[test]
   fn confirming_runs_the_job_the_plan_came_with() {
     let (sender, jobs) = channel();
     let front = Front {
@@ -1811,7 +1912,7 @@ mod tests {
       Answer::Plan {
         generation,
         action: Action::Upgrade,
-        plan: Ok(Planned {
+        plan: Ok(Planned::Ask {
           summary: PlanSummary::default(),
           job: Job::Upgrade {
             id: String::new(),
