@@ -1,4 +1,4 @@
-.PHONY: build test lint fmt nix-build nix-build-desktop run run-desktop update upgrade flake-update
+.PHONY: build test lint fmt nix-build nix-build-desktop run run-desktop update upgrade flake-update update-all check
 
 # Every crate in the workspace, the desktop app included.
 build:
@@ -51,3 +51,19 @@ upgrade:
 # The flake inputs (nixpkgs and the others) in flake.lock.
 flake-update:
 	nix flake update
+
+# What has to pass before an update is committed.
+check:
+	cargo fmt --all --check
+	$(MAKE) lint test
+	cargo deny check
+
+# Update flake.lock and Cargo.lock, then check the result; commits nothing.
+# The checks run in `nix develop`, since the shell make was started from
+# still has the old toolchain. The desktop package depends on the command
+# line's, so one build covers both. Needs Nix.
+update-all:
+	$(MAKE) flake-update
+	nix fmt
+	nix develop -c $(MAKE) update check
+	$(MAKE) nix-build-desktop

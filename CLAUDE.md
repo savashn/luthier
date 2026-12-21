@@ -15,6 +15,8 @@ make build                                 # cargo build --workspace
 make test                                  # cargo test --workspace
 make lint                                  # cargo clippy, as above
 make fmt                                   # cargo fmt --all
+make check                                 # fmt --check, clippy, tests, cargo deny
+make update-all                            # flake.lock and Cargo.lock, then check and the desktop build
 make nix-build                             # nix build .#luthier -L
 make nix-build-desktop                     # nix build .#luthier-desktop -L
 make run ARGS="list"                      # nix run .#luthier, under LUTHIER_ROOT (default /tmp/luthier-test)
@@ -47,7 +49,7 @@ the newest version that allows 1.93.
 `nix` does not work in Claude Code's sandbox, because the sandbox forbids
 creating Unix sockets, which the Nix daemon needs ("cannot create Unix domain
 socket: Operation not permitted"). The daemon itself is running; the user runs
-`nix` commands (`make nix-build`, `make flake-update`) outside the sandbox.
+`nix` commands (`make nix-build`, `make flake-update`, `make update-all`) outside the sandbox.
 
 Manual run against extras, which lives in this repository under `extras/`:
 
