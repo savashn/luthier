@@ -95,7 +95,9 @@ LGPL-2.1-or-later; their "or later" is what lets them combine with it.
 
 ## Pages
 
-- **Search**: every package, narrowed by the query and the filter bar.
+- **Search**: every package, narrowed by the query and the filter bar. The
+  query also matches tags, which a package's details list, so a word such as
+  `drums` or `synth` finds packages of that kind.
 - **Installed**: what is installed; `Shift+A` removes what nothing needs.
 - **Updates**: what `luthier outdated` lists; `u` upgrades one, `Shift+U` all.
 - **Settings**: where each part lives (cache, libraries, plugins, or one

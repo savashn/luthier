@@ -1088,6 +1088,9 @@ fn detail(info: &PackageInfo) -> Detail {
   );
   add("Formats", info.formats.join(", "));
   add("Category", info.category.clone());
+  // What the search also matches, so the details show which words find a
+  // package like this one.
+  add("Tags", info.tags.join(", "));
   add("Kind", info.kind.clone());
   add(
     "Licence",
@@ -2287,6 +2290,84 @@ mod tests {
     assert_eq!(
       plan.roots,
       [luthier_manifest::PackageId::new("one").unwrap()]
+    );
+  }
+
+  /// The details of a package tagged `tags`.
+  fn info_tagged(tags: &[&str]) -> PackageInfo {
+    PackageInfo {
+      id: "kick".into(),
+      name: "Kick".into(),
+      kind: "plugin".into(),
+      description: None,
+      category: "instrument".into(),
+      tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+      license: "MIT".into(),
+      license_kind: "open-source".into(),
+      homepage: None,
+      repository: None,
+      documentation: None,
+      authors: Vec::new(),
+      latest_version: Some("1.0.0".into()),
+      available_versions: Vec::new(),
+      formats: Vec::new(),
+      image: None,
+      target: "x86_64-linux".into(),
+      registry: "extras".into(),
+      installed_version: None,
+      installed_formats: Vec::new(),
+      shown_formats: Vec::new(),
+      files: Vec::new(),
+      detected_at: None,
+      pinned: None,
+      dependencies: Vec::new(),
+      content: Vec::new(),
+      played_by: Vec::new(),
+      rules_reviewed: None,
+      provisioning_hint: None,
+      unknown_fields: Vec::new(),
+    }
+  }
+
+  /// The labels of the details' fields, in order, with their values.
+  fn fields_of(info: &PackageInfo) -> Vec<(String, String)> {
+    use slint::Model;
+    detail(info)
+      .fields
+      .iter()
+      .map(|f| (f.label.to_string(), f.value.to_string()))
+      .collect()
+  }
+
+  #[test]
+  fn the_details_list_the_tags_after_the_category() {
+    let fields = fields_of(&info_tagged(&["Drums", "Drum Machine"]));
+    let category = fields
+      .iter()
+      .position(|(label, _)| label == "Category")
+      .expect("a category");
+    assert_eq!(
+      fields[category + 1],
+      ("Tags".to_owned(), "Drums, Drum Machine".to_owned()),
+      "{fields:?}"
+    );
+  }
+
+  #[test]
+  fn a_package_with_one_tag_lists_it_alone() {
+    let fields = fields_of(&info_tagged(&["Synth"]));
+    assert!(
+      fields.contains(&("Tags".to_owned(), "Synth".to_owned())),
+      "{fields:?}"
+    );
+  }
+
+  #[test]
+  fn a_package_without_tags_has_no_tags_field() {
+    let fields = fields_of(&info_tagged(&[]));
+    assert!(
+      !fields.iter().any(|(label, _)| label == "Tags"),
+      "{fields:?}"
     );
   }
 

@@ -34,6 +34,8 @@ about.
 
 ### Changed
 
+- The desktop app's details list a package's tags, as `luthier info` does.
+  The search matches them, so they show which words find packages like it.
 - The desktop app's icon is the logo white on a black tile, the logo's own
   colours, instead of gold on blue.
 - The Home Manager module's `package` and `desktop.package` default to the
