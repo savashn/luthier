@@ -1390,6 +1390,17 @@ mod tests {
       session.remove(&ids, false).unwrap();
     }
 
+    /// Takes away every copy of what was published, the cache's too, so
+    /// that anything wanting to download fails.
+    fn withdraw_downloads(&self) {
+      let cache = session(&self.options())
+        .unwrap()
+        .layout()
+        .artifact_cache_dir();
+      std::fs::remove_dir_all(cache).unwrap();
+      std::fs::remove_dir_all(self.dir.path().join("artifacts")).unwrap();
+    }
+
     /// Each installed package's version and why it is installed.
     fn installed(&self) -> BTreeMap<String, (String, String)> {
       session(&self.options())
@@ -1699,24 +1710,30 @@ mod tests {
     source.publish("lib", &["1.0.0"], &[]);
     source.publish("app", &["1.0.0"], &["lib"]);
     source.install("app");
+    source.withdraw_downloads();
 
-    let answers = plan_answers_in(&source.options(), Action::Install, "lib", None);
-    assert!(
-      !answers.iter().any(|a| matches!(a, Answer::Progress { .. })),
-      "{answers:?}"
-    );
-    let said = answers
-      .into_iter()
-      .find_map(|answer| match answer {
-        Answer::Plan {
-          plan: Ok(Planned::Recorded(said)),
-          ..
-        } => Some(said),
-        _ => None,
-      })
-      .expect("recorded, not asked");
+    let said = match planned(&source.options(), Action::Install, "lib") {
+      Planned::Recorded(said) => said,
+      other => panic!("asked rather than recorded: {other:?}"),
+    };
     assert!(said.contains("LIB 1.0.0 is now kept"), "{said}");
     assert_eq!(source.installed()["lib"].1, "explicit");
+  }
+
+  #[test]
+  fn keeping_a_dependency_places_nothing() {
+    let source = Source::new();
+    source.publish("lib", &["1.0.0"], &[]);
+    source.publish("app", &["1.0.0"], &["lib"]);
+    source.install("app");
+    std::fs::write(source.clap("lib"), clap_bytes("edited")).unwrap();
+
+    planned(&source.options(), Action::Install, "lib");
+    assert_eq!(
+      std::fs::read(source.clap("lib")).unwrap(),
+      clap_bytes("edited"),
+      "a mark puts no file back"
+    );
   }
 
   #[test]
