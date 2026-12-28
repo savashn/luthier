@@ -15,6 +15,11 @@ about.
 
 ## [Unreleased]
 
+### Added
+
+- The desktop app's Updates page says how many updates there are before it is
+  opened.
+
 ### Changed
 
 - The desktop app has a new design: pages in a sidebar that folds to icons

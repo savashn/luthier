@@ -105,6 +105,9 @@ LGPL-2.1-or-later; their "or later" is what lets them combine with it.
   `drums` or `synth` finds packages of that kind.
 - **Installed**: what is installed; `Shift+A` removes what nothing needs.
 - **Updates**: what `luthier outdated` lists; `u` upgrades one, `Shift+U` all.
+  The number on its tab is how many `Shift+U` would move, so a pinned package
+  is listed and not counted. It is counted when the window opens, when new
+  package lists arrive and after each job.
 - **Settings**: where each part lives (cache, libraries, plugins, or one
   format alone), and the formats installed when none is chosen. A form: `Tab`
   moves between fields, `Enter` in a path sets it.

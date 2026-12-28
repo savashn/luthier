@@ -51,6 +51,8 @@ pub enum Request {
   Outdated {
     generation: u64,
   },
+  /// How many packages `luthier upgrade` would move, for the Updates tab.
+  CountUpdates,
   Info {
     generation: u64,
     id: String,
@@ -186,6 +188,9 @@ pub enum Answer {
     results: Result<Outdated>,
     listing: Listing,
   },
+  /// How many updates there are; nothing is said when it cannot be told,
+  /// which the Updates page does, with the reason.
+  UpdateCount(usize),
   /// The settings as they now are, after a change if one was asked for.
   Settings {
     locations: Result<Vec<LocationSummary>>,
@@ -278,6 +283,7 @@ struct Batch {
   startup: bool,
   refresh: bool,
   newer_luthier: bool,
+  count_updates: bool,
   list: Option<Request>,
   info: Option<Request>,
   image: Option<Request>,
@@ -302,6 +308,7 @@ impl Batch {
       Request::Plan { .. } | Request::PlanLuthier { .. } => self.plan = Some(request),
       Request::Run { .. } | Request::UpgradeLuthier { .. } => self.runs.push(request),
       Request::NewerLuthier => self.newer_luthier = true,
+      Request::CountUpdates => self.count_updates = true,
     }
   }
 
@@ -394,6 +401,11 @@ impl Batch {
         }
         _ => {}
       }
+    }
+    if self.count_updates
+      && let Ok((outdated, _)) = outdated(options).await
+    {
+      deliver(Answer::UpdateCount(outdated.movable()));
     }
     // Last: it waits on GitHub for a few seconds at most, and nothing
     // queued behind it should.
@@ -1164,6 +1176,43 @@ mod tests {
     assert_eq!(locations.unwrap().len(), LocationKind::ALL.len());
     assert_eq!(formats.unwrap(), None);
     assert!(change.unwrap().unwrap_err().contains("not a directory"));
+  }
+
+  #[test]
+  fn updates_are_counted_when_asked_for() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(options(root.path()), vec![Request::CountUpdates]);
+    assert!(
+      matches!(answers.as_slice(), [Answer::UpdateCount(0)]),
+      "{answers:?}"
+    );
+  }
+
+  #[test]
+  fn updates_that_cannot_be_counted_are_not_reported_as_none() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Layout::rooted_seeing_the_machine(root.path()).state_file();
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    std::fs::write(&state, "not a state file").unwrap();
+    let answers = ask(options(root.path()), vec![Request::CountUpdates]);
+    assert!(answers.is_empty(), "{answers:?}");
+  }
+
+  #[test]
+  fn several_requests_to_count_updates_are_one() {
+    let mut batch = Batch::default();
+    batch.add(Request::CountUpdates);
+    batch.add(Request::CountUpdates);
+    let root = tempfile::tempdir().unwrap();
+    let counts = std::sync::atomic::AtomicUsize::new(0);
+    tokio::runtime::Runtime::new()
+      .unwrap()
+      .block_on(batch.run(&options(root.path()), &|answer| {
+        if matches!(answer, Answer::UpdateCount(_)) {
+          counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+      }));
+    assert_eq!(counts.into_inner(), 1);
   }
 
   #[test]

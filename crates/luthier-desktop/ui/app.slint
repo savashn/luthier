@@ -278,6 +278,8 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     // The rows of this page are on their way.
     in property <bool> loading;
+    // Packages Upgrade all would move, told on the Updates tab.
+    in property <int> update-count;
     in property <string> empty-text;
     in-out property <string> query;
     in-out property <Area> area: Area.search;
@@ -705,6 +707,7 @@ export component AppWindow inherits Window {
                         label: "Updates";
                         icon: Icons.updates;
                         compact: true;
+                        count: root.update-count;
                         active: root.page == Page.updates;
                         clicked => { root.switch-page(Page.updates); }
                     }
@@ -768,7 +771,8 @@ export component AppWindow inherits Window {
                             label: "Updates";
                             icon: Icons.updates;
                             compact: !root.roomy;
-                                active: root.page == Page.updates;
+                            count: root.update-count;
+                            active: root.page == Page.updates;
                             clicked => { root.switch-page(Page.updates); }
                         }
                         NavItem {

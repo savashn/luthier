@@ -120,6 +120,7 @@ impl Front {
       Request::Plan { .. }
       | Request::Run { .. }
       | Request::NewerLuthier
+      | Request::CountUpdates
       | Request::PlanLuthier { .. }
       | Request::UpgradeLuthier { .. } => &self.jobs,
       _ => &self.lists,
@@ -406,6 +407,7 @@ fn main() -> Result<(), slint::PlatformError> {
   front.send(Request::Startup);
   // Once a start, as `luthier update` asks once a run.
   front.send(Request::NewerLuthier);
+  front.send(Request::CountUpdates);
   ui.set_loading(true);
   request_page(&ui, &front);
 
@@ -653,6 +655,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       ui.set_busy(false);
       set_status(ui, front, &status);
       request_page(ui, front);
+      front.send(Request::CountUpdates);
     }
     Answer::Search {
       generation,
@@ -708,6 +711,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       }
       match results {
         Ok(outdated) => {
+          show_update_count(ui, outdated.movable());
           if !outdated.unavailable.is_empty() {
             set_status(
               ui,
@@ -883,6 +887,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         }
       }
     }
+    Answer::UpdateCount(count) => show_update_count(ui, count),
     Answer::NewerLuthier(newer) => {
       if let Some(newer) = newer {
         let (notice, upgradable) = luthier_notice(&newer);
@@ -929,8 +934,13 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       }
       request_page(ui, front);
       request_detail(ui, front);
+      front.send(Request::CountUpdates);
     }
   }
+}
+
+fn show_update_count(ui: &AppWindow, count: usize) {
+  ui.set_update_count(i32::try_from(count).unwrap_or(i32::MAX));
 }
 
 /// The job under way ended, one way or the other: a question about
@@ -2577,6 +2587,36 @@ mod tests {
     let row = update_row(&update(Some("1.0.0")), &Listing::new());
     assert_eq!(row.badge, "Pinned at 1.0.0");
     assert_eq!(row.standing, Standing::Pinned);
+  }
+
+  #[test]
+  fn the_updates_page_counts_only_what_an_upgrade_moves() {
+    let ui = window(960);
+    let front = front();
+    let generation = Generations::next(&front.generations.list);
+    apply(
+      &ui,
+      Answer::Outdated {
+        generation,
+        results: Ok(luthier_core::api::Outdated {
+          updates: vec![update(None), update(Some("1.0.0"))],
+          unavailable: Vec::new(),
+        }),
+        listing: Listing::new(),
+      },
+      &front,
+    );
+    assert_eq!(ui.get_update_count(), 1);
+    assert_eq!(ui.get_rows().row_count(), 2, "the pinned one is listed");
+  }
+
+  #[test]
+  fn counting_updates_leaves_the_page_alone() {
+    let ui = window(960);
+    rows(&ui, 3);
+    apply(&ui, Answer::UpdateCount(2), &front());
+    assert_eq!(ui.get_update_count(), 2);
+    assert_eq!(ui.get_rows().row_count(), 3);
   }
 
   #[test]
