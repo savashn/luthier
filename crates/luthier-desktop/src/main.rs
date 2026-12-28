@@ -8,6 +8,7 @@
 //! CLI does and decides nothing the CLI does not; what it adds is a window
 //! and a keyboard map.
 
+mod browser;
 mod worker;
 
 use clap::Parser;
@@ -239,10 +240,16 @@ fn main() -> Result<(), slint::PlatformError> {
     let weak = ui.as_weak();
     let front = front.clone();
     move |url| {
-      if let Some(ui) = weak.upgrade()
-        && !ui.invoke_browse(url.clone())
-      {
-        set_status(&ui, &front, &format!("Could not open a browser for {url}"));
+      let failed = {
+        let weak = weak.clone();
+        let front = front.clone();
+        let said = format!("Could not open a browser for {url}");
+        move || {
+          let _ = weak.upgrade_in_event_loop(move |ui| set_status(&ui, &front, &said));
+        }
+      };
+      if let (Err(e), Some(ui)) = (browser::open(&url, failed), weak.upgrade()) {
+        set_status(&ui, &front, &format!("Could not open a browser: {e}"));
       }
     }
   });

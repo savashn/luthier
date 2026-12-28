@@ -61,8 +61,11 @@ let
       "luthier-desktop"
     ];
 
+    # What the library path was is kept for the browser the app opens, which
+    # must not be given these libraries.
     postInstall = ''
       wrapProgram $out/bin/luthier-desktop \
+        --run 'export LUTHIER_LD_LIBRARY_PATH="''${LD_LIBRARY_PATH-}"' \
         --prefix LD_LIBRARY_PATH : ${
           lib.makeLibraryPath [
             wayland

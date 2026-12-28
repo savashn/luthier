@@ -32,6 +32,9 @@ has_system_xkbcommon_x11() {
 }
 
 if ! has_system_xkbcommon_x11; then
+  # What it was, for the browser the app opens, which must not get this one's.
+  LUTHIER_LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}
+  export LUTHIER_LD_LIBRARY_PATH
   LD_LIBRARY_PATH="$appdir/usr/lib/x11-fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export LD_LIBRARY_PATH
 fi

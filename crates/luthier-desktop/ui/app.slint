@@ -377,9 +377,6 @@ export component AppWindow inherits Window {
 
     // Opens one of the details' links in the browser.
     callback open-link(string);
-    public function browse(url: string) -> bool {
-        return Platform.open-url(url);
-    }
 
     callback filters-changed();
     callback ticks-changed();

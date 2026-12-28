@@ -85,6 +85,9 @@ press keys and check where the keyboard ends up, with no display.
   software renderer draws no shadows and clips to rectangles only, so depth
   is a border and a shade.
 - `src/main.rs` turns what luthier-core returns into rows and fields.
+- `src/browser.rs` opens a page with `xdg-open`, or what stands in for it, in
+  the environment the app was started from: the Nix package and the AppImage
+  add libraries to the app's that a browser must not load.
 - `src/worker.rs` runs luthier-core on a thread of its own with a tokio
   runtime, so the window never waits on it. Each request builds a fresh
   `Session`, because a session is one command: it keeps the index it read,
