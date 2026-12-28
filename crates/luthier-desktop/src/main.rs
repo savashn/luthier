@@ -2873,19 +2873,61 @@ mod tests {
     assert_eq!(ui.get_current(), 1, "the list still has the keyboard");
   }
 
-  /// A window whose category was chosen with the mouse and these keys.
-  fn category_chosen_with(keys: &[SharedString]) -> AppWindow {
+  /// A window with its list of categories open, counting how often the
+  /// packages were asked for with other filters.
+  fn choosing_a_category() -> (AppWindow, Rc<Cell<u32>>) {
     let ui = window(960);
     ui.set_categories(ModelRc::from(Rc::new(VecModel::from(vec![
       SharedString::from("All categories"),
       SharedString::from("instrument"),
       SharedString::from("effect"),
     ]))));
+    let changes = counter();
+    ui.on_filters_changed({
+      let changes = changes.clone();
+      move || changes.set(changes.get() + 1)
+    });
     click(&ui, 130.0, 121.0);
+    (ui, changes)
+  }
+
+  /// A window whose category was chosen with these keys.
+  fn category_chosen_with(keys: &[SharedString]) -> AppWindow {
+    let (ui, _) = choosing_a_category();
     for key in keys {
       send(&ui, key.clone());
     }
     ui
+  }
+
+  #[test]
+  fn a_category_chosen_with_the_mouse_filters_the_packages() {
+    let (ui, changes) = choosing_a_category();
+    // The second of the choices, under the control they opened from.
+    click(&ui, 130.0, 195.0);
+    assert_eq!(
+      filter(&ui).categories,
+      [luthier_manifest::Category::Instrument].into()
+    );
+    assert_eq!(changes.get(), 1);
+  }
+
+  #[test]
+  fn a_category_chosen_with_the_keys_filters_the_packages() {
+    let (ui, changes) = choosing_a_category();
+    send(&ui, "j");
+    assert_eq!(changes.get(), 0, "nothing is chosen yet");
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_category_index(), 1);
+    assert_eq!(changes.get(), 1);
+  }
+
+  #[test]
+  fn a_list_of_choices_closed_unanswered_filters_nothing() {
+    let (ui, changes) = choosing_a_category();
+    send(&ui, "j");
+    send(&ui, Key::Escape);
+    assert_eq!(changes.get(), 0);
   }
 
   #[test]
@@ -3257,5 +3299,33 @@ mod tests {
     send(&ui, Key::F1);
     send(&ui, "j");
     assert_eq!(ui.get_help_scroll(), 0.0);
+  }
+
+  #[test]
+  fn clear_filters_clears_every_filter_with_one_click() {
+    let (ui, changes) = choosing_a_category();
+    send(&ui, Key::Escape);
+    ui.set_filter_clap(true);
+    ui.set_category_index(2);
+    ui.set_installed_index(1);
+    click(&ui, 390.0, 157.0);
+    assert_eq!(filter(&ui), SearchFilter::default());
+    assert_eq!(changes.get(), 1);
+  }
+
+  #[test]
+  fn the_cross_in_the_search_field_clears_it_and_searches_again() {
+    let ui = window(960);
+    send(&ui, "a");
+    let edits = counter();
+    ui.on_query_edited({
+      let edits = edits.clone();
+      move |_| edits.set(edits.get() + 1)
+    });
+    click(&ui, 406.0, 36.0);
+    assert_eq!(ui.get_query(), "");
+    assert_eq!(edits.get(), 1);
+    send(&ui, "b");
+    assert_eq!(ui.get_query(), "b", "the keyboard stays in it");
   }
 }

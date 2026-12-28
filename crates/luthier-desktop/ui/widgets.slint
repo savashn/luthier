@@ -233,6 +233,14 @@ export component Select inherits Rectangle {
     property <bool> narrowing: root.current-index > 0;
     property <length> item-height: 34px;
 
+    // Closing the choices comes last: it takes them down, and with them
+    // whatever is still to be done by the one chosen.
+    function choose(index: int) {
+        root.current-index = index;
+        root.selected();
+        popup.close();
+    }
+
     height: 30px;
     min-width: 60px;
     horizontal-stretch: 1;
@@ -295,9 +303,7 @@ export component Select inherits Rectangle {
                 } else if event.text == Key.UpArrow || event.text == "k" {
                     self.at = max(self.at - 1, 0);
                 } else if event.text == Key.Return || event.text == " " {
-                    root.current-index = self.at;
-                    popup.close();
-                    root.selected();
+                    root.choose(self.at);
                 }
                 accept
             }
@@ -339,9 +345,7 @@ export component Select inherits Rectangle {
                         item := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.current-index = index;
-                                popup.close();
-                                root.selected();
+                                root.choose(index);
                             }
                         }
                     }
