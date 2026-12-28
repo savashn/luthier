@@ -640,8 +640,10 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo, dependency: bo
   ui.set_ticks_differ(false);
   ui.set_detail_installed(selected.is_installed);
   ui.set_detail_dependency(selected.dependency);
+  let other = !ui.get_has_detail() || ui.get_detail().id != info.id.as_str();
   ui.set_detail(detail(info));
   ui.set_has_detail(true);
+  ui.invoke_detail_replaced(other);
   // The picture comes after the details, and belongs to them: an answer
   // for a package the user has moved past is dropped with them.
   ui.set_has_picture(false);
@@ -654,6 +656,12 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo, dependency: bo
   if let Ok(mut current) = front.selected.lock() {
     *current = selected;
   }
+}
+
+/// Takes the details down: they are of a package no longer selected.
+fn drop_detail(ui: &AppWindow) {
+  ui.set_has_detail(false);
+  ui.invoke_detail_replaced(true);
 }
 
 fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
@@ -819,7 +827,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       match info {
         Ok(info) => show_detail(ui, front, &info, dependency),
         Err(e) => {
-          ui.set_has_detail(false);
+          drop_detail(ui);
           set_status(ui, front, &format!("No details: {e}"));
         }
       }
@@ -1050,7 +1058,7 @@ fn set_rows(ui: &AppWindow, front: &Front, rows: Vec<PackageRow>, empty: &str) {
   // first row asks for its own.
   Generations::next(&front.generations.info);
   if rows.is_empty() {
-    ui.set_has_detail(false);
+    drop_detail(ui);
   }
   ui.set_loading(false);
   ui.set_empty_text(empty.into());
@@ -2913,5 +2921,80 @@ mod tests {
   #[test]
   fn an_upgrade_is_confirmed_without_a_warning() {
     assert!(!asked(Action::Upgrade).get_dialog_destructive());
+  }
+
+  /// A package whose details are longer than the window.
+  fn long_package(id: &str) -> PackageInfo {
+    PackageInfo {
+      id: id.into(),
+      files: (0..200).map(|i| format!("/plugins/{id}/{i}")).collect(),
+      ..info_tagged(&[])
+    }
+  }
+
+  /// A window showing `kick`, with the keyboard in one of its values as
+  /// after a click to copy it.
+  fn copying_window() -> (AppWindow, Front) {
+    let ui = window(960);
+    let front = front();
+    rows(&ui, 3);
+    show_detail(&ui, &front, &long_package("kick"), false);
+    // The version, the first of the values.
+    click(&ui, 650.0, 260.0);
+    assert_eq!(ui.get_area(), Area::Detail);
+    (ui, front)
+  }
+
+  #[test]
+  fn the_keys_still_work_when_the_value_being_copied_is_replaced() {
+    let (ui, front) = copying_window();
+    show_detail(&ui, &front, &long_package("kick"), false);
+    send(&ui, Key::Escape);
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn the_keys_still_work_when_the_value_being_copied_is_dropped() {
+    let (ui, front) = copying_window();
+    set_rows(&ui, &front, Vec::new(), "");
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+  }
+
+  #[test]
+  fn replacing_the_details_leaves_the_keyboard_in_the_search_field() {
+    let ui = window(960);
+    rows(&ui, 3);
+    show_detail(&ui, &front(), &long_package("kick"), false);
+    send(&ui, "a");
+    assert_eq!(ui.get_area(), Area::Search);
+    assert_eq!(ui.get_query(), "a");
+  }
+
+  /// The details of `kick`, scrolled down.
+  fn scrolled_window() -> (AppWindow, Front) {
+    let ui = window(960);
+    let front = front();
+    rows(&ui, 3);
+    show_detail(&ui, &front, &long_package("kick"), false);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    send(&ui, "j");
+    assert_eq!(ui.get_detail_scroll(), -40.0);
+    (ui, front)
+  }
+
+  #[test]
+  fn another_package_is_shown_from_its_top() {
+    let (ui, front) = scrolled_window();
+    show_detail(&ui, &front, &long_package("snare"), false);
+    assert_eq!(ui.get_detail_scroll(), 0.0);
+  }
+
+  #[test]
+  fn the_same_package_read_again_stays_where_it_was_scrolled() {
+    let (ui, front) = scrolled_window();
+    show_detail(&ui, &front, &long_package("kick"), false);
+    assert_eq!(ui.get_detail_scroll(), -40.0);
   }
 }

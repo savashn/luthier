@@ -316,6 +316,7 @@ export component AppWindow inherits Window {
     // records it as asked for, rather than reinstalling it.
     in property <bool> detail-dependency;
     in property <bool> ticks-differ;
+    in-out property <length> detail-scroll;
     in-out property <bool> tick-clap;
     in-out property <bool> tick-vst3;
     in-out property <bool> tick-lv2;
@@ -396,6 +397,19 @@ export component AppWindow inherits Window {
         root.area = Area.search;
         search.take-focus();
         search.select-all();
+    }
+
+    // Called when the details are replaced or dropped. The keyboard may be on
+    // something among them, a value being copied or a link, which goes with
+    // them; without a new place it would reach nothing, Ctrl+Q included.
+    // `other` when they are of another package, which starts at its top.
+    public function detail-replaced(other: bool) {
+        if other {
+            root.detail-scroll = 0;
+        }
+        if root.area == Area.detail {
+            detail-scope.focus();
+        }
     }
 
     // Called when new rows arrive, so the selection never points past them.
@@ -1028,6 +1042,7 @@ export component AppWindow inherits Window {
                                 if self.has-focus { root.area = Area.detail; }
                             }
                             detail-view := ScrollView {
+                                content-y <=> root.detail-scroll;
                                 VerticalLayout {
                                     padding: root.narrow ? 16px : 28px;
                                     // Lines longer than this are hard to read.
