@@ -867,6 +867,8 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           set_status(ui, front, &said);
           request_page(ui, front);
           request_detail(ui, front);
+          // What is asked for by name decides what an upgrade reaches.
+          front.send(Request::CountUpdates);
         }
         _ if !current => {}
         Ok(Planned::Ask { mut summary, job }) => {
@@ -3439,5 +3441,26 @@ mod tests {
     set_rows(&ui, &front(), vec![row], "");
     assert_eq!(named(&ui, "Installed 1.0.0").len(), 1);
     assert_eq!(named(&ui, "1.1.0").len(), 1);
+  }
+
+  #[test]
+  fn a_mark_recorded_has_the_updates_counted_again() {
+    let ui = window(960);
+    let (background, asked) = channel();
+    let front = Front {
+      background,
+      ..front()
+    };
+    apply(
+      &ui,
+      Answer::Plan {
+        generation: 0,
+        action: Action::Install,
+        plan: Ok(Planned::Recorded("Kept".into())),
+      },
+      &front,
+    );
+    let asked: Vec<Request> = asked.try_iter().collect();
+    assert!(matches!(asked.as_slice(), [Request::CountUpdates]));
   }
 }
