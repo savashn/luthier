@@ -55,6 +55,9 @@ export global Theme {
 }
 
 export global Icons {
+    // The menu entry's, white on a tile of its own: the desktop shows it on a
+    // colour the theme here does not know.
+    out property <image> window: @image-url("../../../packaging/io.github.savashn.Luthier.svg");
     out property <image> logo: @image-url("icons/logo.svg");
     out property <image> wordmark: @image-url("icons/wordmark.svg");
     out property <image> search: @image-url("icons/search.svg");
