@@ -1397,35 +1397,46 @@ export component AppWindow inherits Window {
                 height: 1px;
                 background: Theme.line;
             }
-            Rectangle {
-                height: root.job-running ? 44px : 34px;
+            // An install or removal under way: what, and how far. Beside the
+            // status, not in its place: what else is asked meanwhile is
+            // answered there.
+            if root.job-running: Rectangle {
+                height: 40px;
                 background: Theme.frame;
                 HorizontalLayout {
                     padding-left: Theme.gutter;
                     padding-right: Theme.gutter;
                     spacing: 16px;
-                    // An install or removal under way: what, and how far.
-                    if root.job-running: Label {
+                    Label {
                         text: root.job-label;
                         font-weight: 600;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if root.job-running: VerticalLayout {
+                    VerticalLayout {
                         alignment: center;
                         ProgressBar {
                             width: root.narrow ? 110px : 260px;
                             progress: root.job-progress;
                         }
                     }
-                    if !root.job-running: Label {
+                }
+            }
+            Rectangle {
+                height: 34px;
+                background: Theme.frame;
+                HorizontalLayout {
+                    padding-left: Theme.gutter;
+                    padding-right: Theme.gutter;
+                    spacing: 16px;
+                    Label {
                         text: (root.busy ? "Working…  " : "") + root.status;
                         font-size: 13px;
                         color: Theme.muted;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if !root.narrow && !root.job-running: HorizontalLayout {
+                    if !root.narrow: HorizontalLayout {
                         spacing: 14px;
                         for hint in root.hints: HorizontalLayout {
                             spacing: 6px;
