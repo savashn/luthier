@@ -4286,6 +4286,16 @@ impl Outdated {
   pub fn is_empty(&self) -> bool {
     self.updates.is_empty() && self.unavailable.is_empty()
   }
+
+  /// How many of the updates an upgrade of everything would make: a pinned
+  /// package is listed as having one, and stays where it is.
+  pub fn movable(&self) -> usize {
+    self
+      .updates
+      .iter()
+      .filter(|update| update.pinned.is_none())
+      .count()
+  }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4470,6 +4480,30 @@ fn picture_extension(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn update(pinned: Option<&str>) -> AvailableUpdate {
+    AvailableUpdate {
+      id: "kick".into(),
+      name: "Kick".into(),
+      installed: "1.0.0".into(),
+      available: "1.1.0".into(),
+      pinned: pinned.map(str::to_owned),
+    }
+  }
+
+  #[test]
+  fn a_pinned_update_is_not_one_an_upgrade_moves() {
+    let outdated = Outdated {
+      updates: vec![update(None), update(Some("1.0.0")), update(None)],
+      unavailable: Vec::new(),
+    };
+    assert_eq!(outdated.movable(), 2);
+  }
+
+  #[test]
+  fn nothing_outdated_moves_nothing() {
+    assert_eq!(Outdated::default().movable(), 0);
+  }
 
   #[test]
   fn a_picture_is_named_by_what_it_is() {
