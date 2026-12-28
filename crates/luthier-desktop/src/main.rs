@@ -98,15 +98,18 @@ enum Pending {
 /// What the window needs to ask and to judge answers, shared with the
 /// closures that deliver them.
 ///
-/// Three workers, not one: a package's details may need its document
+/// Four workers, not one: a package's details may need its document
 /// fetched from the network, with retries, and an install takes as long as
-/// its download; neither may hold back the list the user is typing into.
+/// its download; neither may hold back the list the user is typing into. Nor
+/// may what nobody asked for, counting updates and looking for a newer
+/// Luthier, hold back what somebody did.
 #[derive(Clone)]
 struct Front {
   generations: Arc<Generations>,
   lists: Sender<Request>,
   details: Sender<Request>,
   jobs: Sender<Request>,
+  background: Sender<Request>,
   selected: Arc<Mutex<Selected>>,
   pending: Arc<Mutex<Option<Pending>>>,
   /// Shown beside the status, so a window reading a scratch root says so.
@@ -117,10 +120,9 @@ impl Front {
   fn send(&self, request: Request) {
     let worker = match request {
       Request::Info { .. } | Request::Image { .. } => &self.details,
+      Request::CountUpdates | Request::NewerLuthier => &self.background,
       Request::Plan { .. }
       | Request::Run { .. }
-      | Request::NewerLuthier
-      | Request::CountUpdates
       | Request::PlanLuthier { .. }
       | Request::UpgradeLuthier { .. } => &self.jobs,
       _ => &self.lists,
@@ -156,6 +158,7 @@ fn main() -> Result<(), slint::PlatformError> {
   let (lists, list_receiver) = channel::<Request>();
   let (details, detail_receiver) = channel::<Request>();
   let (jobs, job_receiver) = channel::<Request>();
+  let (background, background_receiver) = channel::<Request>();
   let options = Options {
     root: args.root.clone(),
     registry_path: args.registry_path,
@@ -166,6 +169,7 @@ fn main() -> Result<(), slint::PlatformError> {
     lists,
     details,
     jobs,
+    background,
     selected: Arc::default(),
     pending: Arc::default(),
     location: match &args.root {
@@ -174,7 +178,12 @@ fn main() -> Result<(), slint::PlatformError> {
     },
   };
 
-  for receiver in [list_receiver, detail_receiver, job_receiver] {
+  for receiver in [
+    list_receiver,
+    detail_receiver,
+    job_receiver,
+    background_receiver,
+  ] {
     let weak = ui.as_weak();
     let front = front.clone();
     worker::spawn(options.clone(), receiver, move |answer| {
@@ -1899,6 +1908,7 @@ mod tests {
       lists: channel().0,
       details: channel().0,
       jobs: channel().0,
+      background: channel().0,
       selected: Arc::default(),
       pending: Arc::default(),
       location: "".into(),
@@ -3169,5 +3179,27 @@ mod tests {
     ui.window().set_size(PhysicalSize::new(960, 375));
     click(&ui, 32.0, 308.0);
     assert!(ui.get_help_open(), "the list of keys is its last");
+  }
+
+  #[test]
+  fn what_nobody_asked_for_waits_in_no_ones_way() {
+    let (jobs, jobs_receiver) = channel();
+    let (background, background_receiver) = channel();
+    let front = Front {
+      jobs,
+      background,
+      ..front()
+    };
+    front.send(Request::CountUpdates);
+    front.send(Request::NewerLuthier);
+    front.send(Request::Plan {
+      generation: 1,
+      action: Action::Remove,
+      id: "kick".into(),
+      formats: None,
+    });
+    assert_eq!(background_receiver.try_iter().count(), 2);
+    let planned: Vec<Request> = jobs_receiver.try_iter().collect();
+    assert!(matches!(planned.as_slice(), [Request::Plan { .. }]));
   }
 }
