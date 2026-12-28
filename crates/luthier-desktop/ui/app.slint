@@ -485,6 +485,14 @@ export component AppWindow inherits Window {
         }
     }
 
+    // A list of choices opens. The details are about to be of other packages,
+    // and new ones would take the keyboard from it.
+    function leave-detail() {
+        if root.area == Area.detail {
+            root.focus-list();
+        }
+    }
+
     function open-detail() {
         if root.has-detail {
             root.area = Area.detail;
@@ -962,18 +970,21 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Select {
+                                    opening => { root.leave-detail(); }
                                     label: "Category";
                                     model: root.categories;
                                     current-index <=> root.category-index;
                                     selected => { root.filters-touched(); }
                                 }
                                 Select {
+                                    opening => { root.leave-detail(); }
                                     label: "Kind";
                                     model: root.kinds;
                                     current-index <=> root.kind-index;
                                     selected => { root.filters-touched(); }
                                 }
                                 Select {
+                                    opening => { root.leave-detail(); }
                                     label: "Status";
                                     model: root.installed-choices;
                                     current-index <=> root.installed-index;

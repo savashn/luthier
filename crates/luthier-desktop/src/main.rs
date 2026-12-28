@@ -3490,4 +3490,22 @@ mod tests {
     send(&ui, Key::LeftArrow);
     assert_eq!(ui.get_area(), Area::List);
   }
+
+  #[test]
+  fn a_list_of_choices_keeps_the_keyboard_when_details_arrive() {
+    let ui = window(960);
+    let front = front();
+    let labels = ["All categories", "instrument", "effect"].map(SharedString::from);
+    ui.set_categories(ModelRc::from(Rc::new(VecModel::from(labels.to_vec()))));
+    rows(&ui, 3);
+    show_detail(&ui, &front, &long_package("kick"), false);
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+    click(&ui, 130.0, 121.0);
+    show_detail(&ui, &front, &long_package("kick"), false);
+    send(&ui, "j");
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_category_index(), 1);
+  }
 }

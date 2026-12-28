@@ -229,9 +229,16 @@ export component Select inherits Rectangle {
     in property <[string]> model;
     in-out property <int> current-index;
     in property <string> label;
+    // Said before the choices open and take the keyboard.
+    callback opening;
     callback selected;
     property <bool> narrowing: root.current-index > 0;
     property <length> item-height: 34px;
+
+    function open() {
+        root.opening();
+        popup.show();
+    }
 
     // Closing the choices comes last: it takes them down, and with them
     // whatever is still to be done by the one chosen.
@@ -255,7 +262,7 @@ export component Select inherits Rectangle {
     accessible-label: root.label;
     accessible-value: root.model[root.current-index];
     accessible-expandable: true;
-    accessible-action-expand => { popup.show(); }
+    accessible-action-expand => { root.open(); }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -284,7 +291,7 @@ export component Select inherits Rectangle {
     }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { popup.show(); }
+        clicked => { root.open(); }
     }
 
     popup := PopupWindow {
