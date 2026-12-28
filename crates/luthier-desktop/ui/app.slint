@@ -1,24 +1,35 @@
-// The Luthier GUI prototype.
+// The Luthier window.
 //
 // Everything here is drawing. What a row says, which packages match and what
 // a package holds come from luthier-core through `src/main.rs`; this file
-// decides only where things go and which key does what.
+// decides only where things go and which key does what. Colours and icons are
+// in `theme.slint`, buttons and fields in `widgets.slint`.
 //
 // The window draws no title bar and no close button of its own: winit asks
 // the compositor for server-side decorations, so niri and Hyprland draw none,
 // KDE draws its own, and only GNOME, which offers none, gets winit's.
+//
+// It is drawn in software, which has no shadows and clips to rectangles only:
+// depth is a border and a shade, and a picture sits inside a frame.
 
-import { Button, CheckBox, ComboBox, LineEdit, ListView, ProgressIndicator, ScrollView, Palette } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { ActionButton, Card, CategoryTile, Chip, Emphasis, Field, Heading, Icon, KeyCap, Label, Overlay, Pill, ProgressBar, Select, Tone } from "widgets.slint";
+
+// How a package stands, as the end of its row says it.
+export enum Standing { none, installed, update, pinned }
 
 export struct PackageRow {
     id: string,
     name: string,
     summary: string,
+    category: string,
     version: string,
     badge: string,
+    standing: Standing,
 }
 
-export struct Field {
+export struct Fact {
     label: string,
     value: string,
 }
@@ -26,15 +37,20 @@ export struct Field {
 export struct Detail {
     id: string,
     name: string,
+    byline: string,
+    version: string,
+    licence: string,
+    category: string,
     description: string,
-    fields: [Field],
+    fields: [Fact],
 }
 
 export enum Page { search, installed, updates, settings }
 
-// One location as the Settings page shows it.
+// One location as the Settings page shows it. `kind` is what core calls it.
 export struct LocationRow {
     kind: string,
+    title: string,
     current: string,
     configured: bool,
     available: bool,
@@ -44,32 +60,70 @@ export struct LocationRow {
 // from the widgets, so a key handler can decide without asking each one.
 export enum Area { search, list, detail, settings }
 
-component Tab inherits Rectangle {
+struct Hint {
+    keys: string,
+    action: string,
+}
+
+component NavItem inherits Rectangle {
     in property <string> label;
-    in property <string> shortcut;
+    in property <image> icon;
     in property <bool> active;
+    in property <int> count;
+    // Icon alone, where there is no room for the word.
+    in property <bool> compact;
     callback clicked;
-    min-width: label-text.preferred-width + 24px;
-    height: 32px;
-    border-radius: 4px;
-    background: root.active ? Palette.control-background : transparent;
+
+    height: 40px;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.accent-soft : touch.has-hover ? Theme.hover : transparent;
     accessible-role: tab;
-    accessible-label: root.label;
+    accessible-label: root.count > 0 ? root.label + ", " + root.count : root.label;
+    accessible-item-selected: root.active;
     accessible-action-default => { root.clicked(); }
 
-    label-text := Text {
-        text: root.label;
-        font-weight: root.active ? 700 : 400;
-        color: Palette.foreground;
-        vertical-alignment: center;
-        horizontal-alignment: center;
+    if !root.compact: HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 10px;
+        spacing: 11px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.icon;
+                colour: root.active ? Theme.accent : Theme.muted;
+            }
+        }
+        Label {
+            text: root.label;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? Theme.accent : Theme.text;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        if root.count > 0: VerticalLayout {
+            alignment: center;
+            Pill {
+                text: root.count;
+                tone: Tone.warning;
+            }
+        }
     }
-    Rectangle {
-        y: parent.height - 2px;
-        height: 2px;
-        background: root.active ? Palette.accent-background : transparent;
+    if root.compact: Icon {
+        width: 20px;
+        height: 20px;
+        source: root.icon;
+        colour: root.active ? Theme.accent : Theme.muted;
     }
-    TouchArea {
+    if root.compact && root.count > 0: Rectangle {
+        x: parent.width / 2 + 6px;
+        y: 7px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.warning;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -79,18 +133,24 @@ component Row inherits Rectangle {
     in property <bool> selected;
     in property <bool> focused;
     callback clicked;
-    property <color> fg: root.selected && root.focused ? Palette.accent-foreground : Palette.foreground;
-    border-radius: 4px;
-    background: !root.selected ? transparent
-        : root.focused ? Palette.accent-background
-        : Palette.alternate-background;
+    border-radius: 10px;
+    background: root.selected && root.focused ? Theme.accent-soft
+        : root.selected || touch.has-hover ? Theme.hover
+        : transparent;
     accessible-role: list-item;
     accessible-label: root.package.name;
     accessible-description: root.package.summary;
     accessible-item-selected: root.selected;
 
-    TouchArea {
+    touch := TouchArea {
         clicked => { root.clicked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height - 24px;
+        border-radius: 1.5px;
+        background: root.focused ? Theme.accent : Theme.outline;
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -98,69 +158,115 @@ component Row inherits Rectangle {
         spacing: 12px;
         VerticalLayout {
             alignment: center;
-            spacing: 2px;
+            CategoryTile { category: root.package.category; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
             horizontal-stretch: 1;
             Text {
                 text: root.package.name;
                 font-weight: 600;
                 overflow: elide;
-                color: root.fg;
+                color: Theme.text;
             }
             Text {
                 text: root.package.summary;
                 font-size: 12px;
                 overflow: elide;
-                color: root.fg;
-                opacity: 0.75;
+                color: Theme.muted;
             }
         }
         VerticalLayout {
             alignment: center;
-            spacing: 2px;
+            spacing: 3px;
             horizontal-stretch: 0;
-            Text {
+            if root.package.standing == Standing.none || root.package.standing == Standing.pinned: Text {
                 text: root.package.version;
                 font-size: 12px;
                 horizontal-alignment: right;
-                color: root.fg;
+                color: Theme.text;
             }
-            Text {
+            if root.package.standing == Standing.none: Text {
                 text: root.package.badge;
                 font-size: 11px;
                 horizontal-alignment: right;
-                color: root.fg;
-                opacity: 0.75;
+                color: Theme.muted;
+            }
+            if root.package.standing != Standing.none: HorizontalLayout {
+                alignment: end;
+                Pill {
+                    text: root.package.badge;
+                    tone: root.package.standing == Standing.installed ? Tone.good
+                        : root.package.standing == Standing.update ? Tone.warning : Tone.plain;
+                }
             }
         }
     }
 }
 
-component Shortcut inherits Rectangle {
-    in property <string> keys;
-    in property <string> action;
-    height: 24px;
+// What a pane says when it has nothing to show.
+component Nothing inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> text;
+    alignment: center;
+    spacing: 12px;
     HorizontalLayout {
-        spacing: 16px;
-        Text {
-            width: 140px;
-            text: root.keys;
-            font-family: "monospace";
-            color: Palette.foreground;
-            horizontal-alignment: right;
+        alignment: center;
+        Icon {
+            width: 40px;
+            height: 40px;
+            source: root.icon;
+            colour: Theme.outline;
         }
+    }
+    Text {
+        text: root.text;
+        color: Theme.muted;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+}
+
+component Shortcuts inherits VerticalLayout {
+    in property <string> title;
+    in property <[Hint]> hints;
+    alignment: start;
+    spacing: 5px;
+    Text {
+        text: root.title;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.accent;
+    }
+    for hint in root.hints: HorizontalLayout {
+        spacing: 12px;
         Text {
-            text: root.action;
-            color: Palette.foreground;
+            width: 124px;
+            text: hint.keys;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        // One short line each, so the list is as tall as it has keys.
+        Text {
+            text: hint.action;
+            font-size: 13px;
+            color: Theme.muted;
             overflow: elide;
+            horizontal-stretch: 1;
         }
     }
 }
 
 export component AppWindow inherits Window {
     title: "Luthier";
-    preferred-width: 960px;
-    preferred-height: 640px;
-    background: Palette.background;
+    icon: Icons.logo;
+    preferred-width: 1120px;
+    preferred-height: 720px;
+    min-width: 320px;
+    min-height: 240px;
+    background: Theme.background;
     default-font-size: 14px;
 
     in-out property <Page> page: Page.search;
@@ -170,6 +276,8 @@ export component AppWindow inherits Window {
     in property <bool> has-detail;
     in property <string> status;
     in property <bool> busy;
+    // The rows of this page are on their way.
+    in property <bool> loading;
     in property <string> empty-text;
     in-out property <string> query;
     in-out property <Area> area: Area.search;
@@ -212,6 +320,8 @@ export component AppWindow inherits Window {
     in property <[string]> dialog-lines;
     in property <string> dialog-refusal;
     in property <string> dialog-confirm;
+    // What it confirms takes something away.
+    in property <bool> dialog-destructive;
     in-out property <length> dialog-scroll;
 
     // Asked before quitting while a job runs.
@@ -254,7 +364,11 @@ export component AppWindow inherits Window {
     out property <bool> narrow: root.width < 680px;
     property <bool> show-list: root.page != Page.settings && (!root.narrow || root.area != Area.detail);
     property <bool> show-detail: root.page != Page.settings && (!root.narrow || root.area == Area.detail);
-    property <length> row-height: 56px;
+    // Room for the words of the sidebar as well as both panes.
+    property <bool> roomy: root.width >= 1080px;
+    property <bool> filtering: root.filter-clap || root.filter-vst3 || root.filter-lv2 || root.filter-library
+        || root.category-index > 0 || root.kind-index > 0 || root.installed-index > 0;
+    property <length> row-height: 64px;
     property <int> page-rows: max(1, floor(list.visible-height / root.row-height));
 
     callback query-edited(string);
@@ -266,7 +380,7 @@ export component AppWindow inherits Window {
 
     public function focus-search() {
         root.area = Area.search;
-        search.focus();
+        search.take-focus();
         search.select-all();
     }
 
@@ -343,6 +457,17 @@ export component AppWindow inherits Window {
         root.filters-changed();
     }
 
+    function clear-filters() {
+        root.filter-clap = false;
+        root.filter-vst3 = false;
+        root.filter-lv2 = false;
+        root.filter-library = false;
+        root.category-index = 0;
+        root.kind-index = 0;
+        root.installed-index = 0;
+        root.filters-touched();
+    }
+
     function toggle-tick(format: string) {
         if format == "clap" && root.offers-clap { root.tick-clap = !root.tick-clap; }
         if format == "vst3" && root.offers-vst3 { root.tick-vst3 = !root.tick-vst3; }
@@ -353,6 +478,11 @@ export component AppWindow inherits Window {
     function scroll-detail(by: length) {
         detail-view.content-y = min(0px, max(detail-view.content-y - by,
             detail-view.visible-height - detail-view.content-height));
+    }
+
+    function scroll-help(by: length) {
+        help-view.content-y = min(0px, max(help-view.content-y - by,
+            help-view.visible-height - help-view.content-height));
     }
 
     function scroll-dialog(by: length) {
@@ -402,14 +532,7 @@ export component AppWindow inherits Window {
                 if event.text == "k" { root.kind-index = root.cycle(root.kind-index, root.kinds.length); root.filters-touched(); return accept; }
                 if event.text == "i" { root.installed-index = root.cycle(root.installed-index, 3); root.filters-touched(); return accept; }
                 if event.text == "0" {
-                    root.filter-clap = false;
-                    root.filter-vst3 = false;
-                    root.filter-lv2 = false;
-                    root.filter-library = false;
-                    root.category-index = 0;
-                    root.kind-index = 0;
-                    root.installed-index = 0;
-                    root.filters-touched();
+                    root.clear-filters();
                     return accept;
                 }
                 return reject;
@@ -451,6 +574,14 @@ export component AppWindow inherits Window {
             if root.help-open {
                 if event.text == Key.Escape || event.text == Key.F1 || event.text == "?" || event.text == "q" {
                     root.help-open = false;
+                } else if event.text == Key.DownArrow || event.text == "j" {
+                    root.scroll-help(40px);
+                } else if event.text == Key.UpArrow || event.text == "k" {
+                    root.scroll-help(-40px);
+                } else if event.text == Key.PageDown {
+                    root.scroll-help(help-view.visible-height - 40px);
+                } else if event.text == Key.PageUp {
+                    root.scroll-help(-(help-view.visible-height - 40px));
                 }
                 return accept;
             }
@@ -543,351 +674,637 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
+            // Placed by hand, so that what the window's width decides does
+            // not feed back into how wide the window has to be.
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            // A narrow window has its pages across the top.
+            if root.narrow: Rectangle {
+                height: 52px;
+                background: Theme.frame;
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    NavItem {
+                        label: "Discover";
+                        icon: Icons.search;
+                        compact: true;
+                        active: root.page == Page.search;
+                        clicked => { root.switch-page(Page.search); }
+                    }
+                    NavItem {
+                        label: "Installed";
+                        icon: Icons.installed;
+                        compact: true;
+                        active: root.page == Page.installed;
+                        clicked => { root.switch-page(Page.installed); }
+                    }
+                    NavItem {
+                        label: "Updates";
+                        icon: Icons.updates;
+                        compact: true;
+                        active: root.page == Page.updates;
+                        clicked => { root.switch-page(Page.updates); }
+                    }
+                    NavItem {
+                        label: "Settings";
+                        icon: Icons.settings;
+                        compact: true;
+                        active: root.page == Page.settings;
+                        clicked => { root.switch-page(Page.settings); }
+                    }
+                    NavItem {
+                        label: "Update the package lists";
+                        icon: Icons.refresh;
+                        compact: true;
+                        clicked => { root.refresh(); }
+                    }
+                }
+            }
+
             HorizontalLayout {
-                padding: 8px;
-                spacing: 8px;
-                Tab {
-                    label: "Search";
-                    active: root.page == Page.search;
-                    clicked => { root.switch-page(Page.search); }
-                }
-                Tab {
-                    label: "Installed";
-                    active: root.page == Page.installed;
-                    clicked => { root.switch-page(Page.installed); }
-                }
-                Tab {
-                    label: "Updates";
-                    active: root.page == Page.updates;
-                    clicked => { root.switch-page(Page.updates); }
-                }
-                Tab {
-                    label: "Settings";
-                    active: root.page == Page.settings;
-                    clicked => { root.switch-page(Page.settings); }
-                }
-                search := LineEdit {
-                    placeholder-text: "Search packages  ( / )";
-                    text <=> root.query;
-                    enabled: root.page == Page.search;
-                    edited(text) => { root.query-edited(text); }
-                    // A click puts the keyboard here too, so the state follows.
-                    changed has-focus => {
-                        if self.has-focus { root.area = Area.search; }
-                    }
-                }
-            }
-
-            // What a page does to everything at once.
-            if root.page == Page.updates || root.page == Page.installed: HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-bottom: 4px;
-                alignment: start;
-                if root.page == Page.updates: Button {
-                    text: "Upgrade all (Shift+U)";
-                    enabled: !root.job-running;
-                    clicked => { root.upgrade-requested(true); }
-                }
-                if root.page == Page.installed: Button {
-                    text: "Remove what nothing needs (Shift+A)";
-                    enabled: !root.job-running;
-                    clicked => { root.autoremove-requested(); }
-                }
-            }
-
-            // Filters, on the Search page. Two rows, so a narrow column
-            // still holds them.
-            if root.page == Page.search: VerticalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                padding-bottom: 4px;
-                spacing: 4px;
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    CheckBox {
-                        text: "CLAP";
-                        checked <=> root.filter-clap;
-                        toggled => { root.filters-touched(); }
-                    }
-                    CheckBox {
-                        text: "VST3";
-                        checked <=> root.filter-vst3;
-                        toggled => { root.filters-touched(); }
-                    }
-                    CheckBox {
-                        text: "LV2";
-                        checked <=> root.filter-lv2;
-                        toggled => { root.filters-touched(); }
-                    }
-                    CheckBox {
-                        text: "Library";
-                        checked <=> root.filter-library;
-                        toggled => { root.filters-touched(); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    ComboBox {
-                        model: root.categories;
-                        current-index <=> root.category-index;
-                        selected => { root.filters-touched(); }
-                    }
-                    ComboBox {
-                        model: root.kinds;
-                        current-index <=> root.kind-index;
-                        selected => { root.filters-touched(); }
-                    }
-                    ComboBox {
-                        model: root.installed-choices;
-                        current-index <=> root.installed-index;
-                        selected => { root.filters-touched(); }
-                    }
-                }
-            }
-
-            Rectangle {
                 vertical-stretch: 1;
 
-                list-pane := Rectangle {
-                    x: 0;
-                    width: root.narrow ? parent.width : parent.width * 0.42;
-                    visible: root.show-list;
-
-                    list-scope := FocusScope {
-                        changed has-focus => {
-                            if self.has-focus { root.area = Area.list; }
-                        }
-                        // A ListView builds only the rows in view. A plain
-                        // `for` built every match on each keystroke, which
-                        // is what froze typing.
-                        list := ListView {
-                            for package[index] in root.rows: Rectangle {
-                                height: root.row-height;
-                                Row {
-                                    x: 8px;
-                                    y: 2px;
-                                    width: parent.width - 16px;
-                                    height: parent.height - 4px;
-                                    package: package;
-                                    selected: index == root.current;
-                                    focused: list-scope.has-focus;
-                                    clicked => {
-                                        root.focus-list();
-                                        root.select(index);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text {
-                        visible: root.rows.length == 0;
-                        text: root.empty-text;
-                        color: Palette.foreground;
-                        opacity: 0.6;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        width: parent.width - 32px;
-                    }
-                }
-
-                Rectangle {
-                    visible: !root.narrow && root.page != Page.settings;
-                    x: list-pane.width;
-                    width: 1px;
-                    background: Palette.border;
-                }
-
-                detail-pane := Rectangle {
-                    x: root.narrow ? 0 : list-pane.width + 1px;
-                    width: parent.width - self.x;
-                    visible: root.show-detail;
-
-                    detail-scope := FocusScope {
-                        changed has-focus => {
-                            if self.has-focus { root.area = Area.detail; }
-                        }
-                        detail-view := ScrollView {
-                            VerticalLayout {
-                                padding: 20px;
-                                spacing: 12px;
-                                alignment: start;
-                                Text {
-                                    text: root.has-detail ? root.detail.name : "";
-                                    font-size: 22px;
-                                    font-weight: 700;
-                                    color: Palette.foreground;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    visible: root.has-detail && root.detail.description != "";
-                                    text: root.detail.description;
-                                    color: Palette.foreground;
-                                    wrap: word-wrap;
-                                }
-                                if root.has-detail && root.has-picture: Image {
-                                    source: root.picture;
-                                    height: min(240px, self.width * self.source.height / max(1, self.source.width));
-                                    image-fit: contain;
-                                    horizontal-alignment: left;
-                                    accessible-role: image;
-                                    accessible-label: "Picture of " + root.detail.name;
-                                }
-                                // Which formats to have it in, where there is
-                                // a choice; keys 1 2 3 tick them.
-                                if root.has-detail && root.offered-count > 1: HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-                                    if root.offers-clap: CheckBox {
-                                        text: "CLAP (1)";
-                                        checked <=> root.tick-clap;
-                                        toggled => { root.ticks-changed(); }
-                                    }
-                                    if root.offers-vst3: CheckBox {
-                                        text: "VST3 (2)";
-                                        checked <=> root.tick-vst3;
-                                        toggled => { root.ticks-changed(); }
-                                    }
-                                    if root.offers-lv2: CheckBox {
-                                        text: "LV2 (3)";
-                                        checked <=> root.tick-lv2;
-                                        toggled => { root.ticks-changed(); }
-                                    }
-                                }
-                                if root.has-detail: HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Button {
-                                        text: !root.detail-installed ? "Install (i)"
-                                            : root.ticks-differ ? "Apply formats (i)"
-                                            : root.detail-dependency ? "Keep (i)"
-                                            : "Reinstall (i)";
-                                        primary: !root.detail-installed || root.ticks-differ;
-                                        enabled: !root.job-running;
-                                        clicked => { root.install-requested(); }
-                                    }
-                                    if root.detail-installed: Button {
-                                        text: "Remove (x)";
-                                        enabled: !root.job-running;
-                                        clicked => { root.remove-requested(); }
-                                    }
-                                }
-                                for field in root.detail.fields: HorizontalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        width: 120px;
-                                        text: field.label;
-                                        color: Palette.foreground;
-                                        opacity: 0.6;
-                                        horizontal-alignment: right;
-                                    }
-                                    Text {
-                                        text: field.value;
-                                        color: Palette.foreground;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text {
-                        visible: !root.has-detail;
-                        text: root.rows.length == 0 ? "" : "Select a package to see its details.";
-                        color: Palette.foreground;
-                        opacity: 0.6;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Settings: a form, walked with Tab, so its keys are its own.
-                settings-scope := FocusScope {
-                    visible: root.page == Page.settings;
-                    changed has-focus => {
-                        if self.has-focus { root.area = Area.settings; }
-                    }
-                    ScrollView {
-                        VerticalLayout {
-                            padding: 20px;
+                if !root.narrow: Rectangle {
+                    width: root.roomy ? 208px : 64px;
+                    background: Theme.frame;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            height: 48px;
+                            padding-left: root.roomy ? 8px : 0px;
+                            padding-bottom: 12px;
                             spacing: 10px;
-                            alignment: start;
-                            Text {
-                                text: "Where things go";
+                            alignment: root.roomy ? start : center;
+                            Icon {
+                                width: 26px;
+                                height: 36px;
+                                source: Icons.logo;
+                            }
+                            if root.roomy: Label {
+                                text: "Luthier";
                                 font-size: 18px;
                                 font-weight: 700;
-                                color: Palette.foreground;
                             }
-                            Text {
-                                text: "Each must be a directory that exists, for instance on another disk. A location packages are installed in cannot be moved until they are removed.";
-                                color: Palette.foreground;
-                                opacity: 0.7;
-                                wrap: word-wrap;
-                            }
-                            for location in root.locations: VerticalLayout {
-                                spacing: 4px;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        width: 90px;
-                                        text: location.kind;
-                                        font-weight: 600;
-                                        color: Palette.foreground;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        text: location.current + (location.available ? "" : "  (not there: is its disk mounted?)");
-                                        color: location.available ? Palette.foreground : #d13438;
-                                        overflow: elide;
-                                        vertical-alignment: center;
-                                    }
+                        }
+                        NavItem {
+                            label: "Discover";
+                            icon: Icons.search;
+                            compact: !root.roomy;
+                            active: root.page == Page.search;
+                            clicked => { root.switch-page(Page.search); }
+                        }
+                        NavItem {
+                            label: "Installed";
+                            icon: Icons.installed;
+                            compact: !root.roomy;
+                            active: root.page == Page.installed;
+                            clicked => { root.switch-page(Page.installed); }
+                        }
+                        NavItem {
+                            label: "Updates";
+                            icon: Icons.updates;
+                            compact: !root.roomy;
+                                active: root.page == Page.updates;
+                            clicked => { root.switch-page(Page.updates); }
+                        }
+                        NavItem {
+                            label: "Settings";
+                            icon: Icons.settings;
+                            compact: !root.roomy;
+                            active: root.page == Page.settings;
+                            clicked => { root.switch-page(Page.settings); }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                        NavItem {
+                            label: "Update lists";
+                            icon: Icons.refresh;
+                            compact: !root.roomy;
+                            clicked => { root.refresh(); }
+                        }
+                        NavItem {
+                            label: "Keyboard";
+                            icon: Icons.keyboard;
+                            compact: !root.roomy;
+                            clicked => { root.help-open = true; }
+                        }
+                    }
+                }
+                if !root.narrow: Rectangle {
+                    width: 1px;
+                    background: Theme.line;
+                }
+
+                content := Rectangle {
+                    horizontal-stretch: 1;
+                    // Its parts are placed by hand, so none widens the window.
+                    min-width: 0px;
+                    min-height: 0px;
+
+                    list-pane := Rectangle {
+                        x: 0;
+                        width: root.narrow ? parent.width : clamp(parent.width * 0.42, 340px, 460px);
+                        visible: root.show-list;
+
+                        // The search field stays while another page is open,
+                        // out of sight, so that a key can always reach it.
+                        searching := VerticalLayout {
+                            visible: root.page == Page.search;
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: self.preferred-height;
+                            padding: Theme.gutter;
+                            padding-bottom: 8px;
+                            spacing: 10px;
+                            search := Field {
+                                height: 40px;
+                                icon: Icons.search;
+                                placeholder: "Search plugins and libraries";
+                                key: "/";
+                                text <=> root.query;
+                                enabled: root.page == Page.search;
+                                edited(text) => { root.query-edited(text); }
+                                // A click puts the keyboard here too, so the
+                                // state follows.
+                                changed has-focus => {
+                                    if self.has-focus { root.area = Area.search; }
                                 }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    padding-left: 98px;
-                                    edit := LineEdit {
-                                        placeholder-text: "New directory, an absolute path";
-                                        accepted(text) => { root.set-location(location.kind, text); }
-                                    }
-                                    Button {
-                                        text: "Set";
-                                        clicked => { root.set-location(location.kind, edit.text); }
-                                    }
-                                    Button {
-                                        text: "Default";
-                                        enabled: location.configured;
-                                        clicked => { root.reset-location(location.kind); }
-                                    }
-                                }
-                            }
-                            Rectangle { height: 12px; }
-                            Text {
-                                text: "Formats installed when none is chosen";
-                                font-size: 18px;
-                                font-weight: 700;
-                                color: Palette.foreground;
-                            }
-                            Text {
-                                text: root.pref-text;
-                                color: Palette.foreground;
-                                opacity: 0.7;
-                                wrap: word-wrap;
                             }
                             HorizontalLayout {
-                                spacing: 12px;
+                                spacing: 6px;
                                 alignment: start;
-                                CheckBox { text: "CLAP"; checked <=> root.pref-clap; }
-                                CheckBox { text: "VST3"; checked <=> root.pref-vst3; }
-                                CheckBox { text: "LV2"; checked <=> root.pref-lv2; }
-                                Button {
-                                    text: "Save";
-                                    clicked => { root.save-formats(); }
+                                Chip {
+                                    text: "CLAP";
+                                    checked <=> root.filter-clap;
+                                    toggled => { root.filters-touched(); }
                                 }
-                                Button {
-                                    text: "Every format";
-                                    clicked => { root.reset-formats(); }
+                                Chip {
+                                    text: "VST3";
+                                    checked <=> root.filter-vst3;
+                                    toggled => { root.filters-touched(); }
+                                }
+                                Chip {
+                                    text: "LV2";
+                                    checked <=> root.filter-lv2;
+                                    toggled => { root.filters-touched(); }
+                                }
+                                Chip {
+                                    text: "Library";
+                                    checked <=> root.filter-library;
+                                    toggled => { root.filters-touched(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Select {
+                                    label: "Category";
+                                    model: root.categories;
+                                    current-index <=> root.category-index;
+                                    selected => { root.filters-touched(); }
+                                }
+                                Select {
+                                    label: "Kind";
+                                    model: root.kinds;
+                                    current-index <=> root.kind-index;
+                                    selected => { root.filters-touched(); }
+                                }
+                                Select {
+                                    label: "Status";
+                                    model: root.installed-choices;
+                                    current-index <=> root.installed-index;
+                                    selected => { root.filters-touched(); }
+                                }
+                            }
+                        }
+                        heading := HorizontalLayout {
+                            visible: root.page == Page.installed || root.page == Page.updates;
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: 68px;
+                            padding: Theme.gutter;
+                            spacing: 8px;
+                            Label {
+                                text: root.page == Page.updates ? "Updates" : "Installed";
+                                font-size: 22px;
+                                font-weight: 700;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            // What a page does to everything at once.
+                            if root.page == Page.updates && root.rows.length > 0: ActionButton {
+                                text: "Upgrade all";
+                                key: "⇧U";
+                                emphasis: Emphasis.primary;
+                                enabled: !root.job-running;
+                                clicked => { root.upgrade-requested(true); }
+                            }
+                            if root.page == Page.installed && root.rows.length > 0: ActionButton {
+                                text: "Remove unneeded";
+                                key: "⇧A";
+                                enabled: !root.job-running;
+                                clicked => { root.autoremove-requested(); }
+                            }
+                        }
+                        counting := Rectangle {
+                            x: 0;
+                            y: root.page == Page.search ? searching.preferred-height : heading.height - 10px;
+                            width: parent.width;
+                            height: 26px;
+                            HorizontalLayout {
+                                padding-left: 22px;
+                                padding-right: 22px;
+                                Label {
+                                    text: root.loading || root.rows.length == 0 ? ""
+                                        : root.rows.length == 1 ? "1 package" : root.rows.length + " packages";
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    horizontal-stretch: 1;
+                                }
+                                if root.page == Page.search && root.filtering: clear := TouchArea {
+                                    horizontal-stretch: 0;
+                                    mouse-cursor: pointer;
+                                    accessible-role: button;
+                                    accessible-label: "Clear filters";
+                                    accessible-action-default => { self.clicked(); }
+                                    clicked => { root.clear-filters(); }
+                                    HorizontalLayout {
+                                        Label {
+                                            text: "Clear filters";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.accent;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        list-scope := FocusScope {
+                            x: 0;
+                            y: counting.y + counting.height;
+                            width: parent.width;
+                            height: max(0px, parent.height - self.y);
+                            changed has-focus => {
+                                if self.has-focus { root.area = Area.list; }
+                            }
+                            // A ListView builds only the rows in view. A
+                            // plain `for` built every match on each
+                            // keystroke, which is what froze typing.
+                            list := ListView {
+                                for package[index] in root.rows: Rectangle {
+                                    height: root.row-height;
+                                    Row {
+                                        x: 8px;
+                                        y: 2px;
+                                        width: parent.width - 16px;
+                                        height: parent.height - 4px;
+                                        package: package;
+                                        selected: index == root.current;
+                                        focused: list-scope.has-focus;
+                                        clicked => {
+                                            root.focus-list();
+                                            root.select(index);
+                                        }
+                                    }
+                                }
+                            }
+                            if root.rows.length == 0: Nothing {
+                                x: 32px;
+                                width: parent.width - 64px;
+                                icon: root.page == Page.updates && !root.loading ? Icons.check
+                                    : root.page == Page.updates ? Icons.updates
+                                    : root.page == Page.installed ? Icons.installed : Icons.search;
+                                text: !root.loading ? root.empty-text
+                                    : root.page == Page.updates ? "Looking for updates…" : "Reading the package lists…";
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !root.narrow && root.page != Page.settings;
+                        x: list-pane.width;
+                        width: 1px;
+                        background: Theme.line;
+                    }
+
+                    detail-pane := Rectangle {
+                        x: root.narrow ? 0 : list-pane.width + 1px;
+                        width: parent.width - self.x;
+                        visible: root.show-detail;
+
+                        detail-scope := FocusScope {
+                            changed has-focus => {
+                                if self.has-focus { root.area = Area.detail; }
+                            }
+                            detail-view := ScrollView {
+                                VerticalLayout {
+                                    padding: root.narrow ? 16px : 28px;
+                                    // Lines longer than this are hard to read.
+                                    padding-right: max(root.narrow ? 16px : 28px, detail-view.visible-width - 760px);
+                                    spacing: 20px;
+                                    alignment: start;
+
+                                    if root.narrow: HorizontalLayout {
+                                        alignment: start;
+                                        ActionButton {
+                                            text: "Back";
+                                            icon: Icons.chevron-left;
+                                            clicked => { root.focus-list(); }
+                                        }
+                                    }
+                                    if root.has-detail: HorizontalLayout {
+                                        spacing: 16px;
+                                        VerticalLayout {
+                                            alignment: start;
+                                            CategoryTile {
+                                                size: 60px;
+                                                category: root.detail.category;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 4px;
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: root.detail.name;
+                                                font-size: 24px;
+                                                font-weight: 700;
+                                                color: Theme.text;
+                                                wrap: word-wrap;
+                                            }
+                                            if root.detail.byline != "": Text {
+                                                text: root.detail.byline;
+                                                color: Theme.muted;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    if root.has-detail: HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        if root.detail-installed: Pill {
+                                            text: root.detail-dependency ? "Installed as a dependency" : "Installed";
+                                            tone: Tone.good;
+                                        }
+                                        if root.detail.version != "": Pill { text: root.detail.version; }
+                                        if root.detail.licence != "": Pill { text: root.detail.licence; }
+                                    }
+
+                                    if root.has-detail && root.detail.description != "": Text {
+                                        text: root.detail.description;
+                                        font-size: 15px;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                    }
+
+                                    // Which formats to have it in, where
+                                    // there is a choice; keys 1 2 3 tick them.
+                                    if root.has-detail: Card {
+                                        VerticalLayout {
+                                            padding: 16px;
+                                            spacing: 14px;
+                                            if root.offered-count > 1: VerticalLayout {
+                                                spacing: 10px;
+                                                Text {
+                                                    text: root.detail-installed ? "Installed formats" : "Formats to install";
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    color: Theme.muted;
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    alignment: start;
+                                                    if root.offers-clap: Chip {
+                                                        text: "CLAP";
+                                                        key: "1";
+                                                        boxed: true;
+                                                        checked <=> root.tick-clap;
+                                                        toggled => { root.ticks-changed(); }
+                                                    }
+                                                    if root.offers-vst3: Chip {
+                                                        text: "VST3";
+                                                        key: "2";
+                                                        boxed: true;
+                                                        checked <=> root.tick-vst3;
+                                                        toggled => { root.ticks-changed(); }
+                                                    }
+                                                    if root.offers-lv2: Chip {
+                                                        text: "LV2";
+                                                        key: "3";
+                                                        boxed: true;
+                                                        checked <=> root.tick-lv2;
+                                                        toggled => { root.ticks-changed(); }
+                                                    }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                if root.page == Page.updates: ActionButton {
+                                                    text: "Upgrade";
+                                                    key: "u";
+                                                    emphasis: Emphasis.primary;
+                                                    enabled: !root.job-running;
+                                                    clicked => { root.upgrade-requested(false); }
+                                                }
+                                                ActionButton {
+                                                    text: !root.detail-installed ? "Install"
+                                                        : root.ticks-differ ? "Apply formats"
+                                                        : root.detail-dependency ? "Keep"
+                                                        : "Reinstall";
+                                                    key: "i";
+                                                    emphasis: root.page != Page.updates && (!root.detail-installed || root.ticks-differ)
+                                                        ? Emphasis.primary : Emphasis.plain;
+                                                    enabled: !root.job-running;
+                                                    clicked => { root.install-requested(); }
+                                                }
+                                                if root.detail-installed: ActionButton {
+                                                    text: "Remove";
+                                                    key: "x";
+                                                    enabled: !root.job-running;
+                                                    clicked => { root.remove-requested(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.has-detail && root.has-picture: Card {
+                                        height: min(340px, (self.width - 16px) * root.picture.height / max(1, root.picture.width) + 16px);
+                                        Image {
+                                            width: parent.width - 16px;
+                                            height: parent.height - 16px;
+                                            source: root.picture;
+                                            image-fit: contain;
+                                            accessible-role: image;
+                                            accessible-label: "Picture of " + root.detail.name;
+                                        }
+                                    }
+
+                                    if root.has-detail && root.detail.fields.length > 0: Card {
+                                        VerticalLayout {
+                                            padding: 16px;
+                                            padding-top: 4px;
+                                            padding-bottom: 4px;
+                                            for field[index] in root.detail.fields: VerticalLayout {
+                                                if index > 0: Rectangle {
+                                                    height: 1px;
+                                                    background: Theme.line;
+                                                }
+                                                HorizontalLayout {
+                                                    padding-top: 10px;
+                                                    padding-bottom: 10px;
+                                                    spacing: 12px;
+                                                    Text {
+                                                        width: root.narrow ? 88px : 120px;
+                                                        text: field.label;
+                                                        font-size: 13px;
+                                                        color: Theme.muted;
+                                                        wrap: word-wrap;
+                                                    }
+                                                    // Text to select and copy:
+                                                    // it is how a user takes a
+                                                    // folder's path to a player.
+                                                    value := TextInput {
+                                                        text: field.value;
+                                                        read-only: true;
+                                                        single-line: false;
+                                                        font-size: 13px;
+                                                        color: Theme.text;
+                                                        selection-background-color: Theme.accent;
+                                                        selection-foreground-color: Theme.on-accent;
+                                                        wrap: word-wrap;
+                                                        horizontal-stretch: 1;
+                                                        accessible-role: text;
+                                                        accessible-label: field.value;
+                                                        changed has-focus => {
+                                                            if self.has-focus { root.area = Area.detail; }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !root.has-detail && root.rows.length > 0: Nothing {
+                            icon: Icons.installed;
+                            text: "Select a package to see its details.";
+                        }
+                    }
+
+                    // Settings: a form, walked with Tab, so its keys are its own.
+                    settings-scope := FocusScope {
+                        visible: root.page == Page.settings;
+                        changed has-focus => {
+                            if self.has-focus { root.area = Area.settings; }
+                        }
+                        settings-view := ScrollView {
+                            VerticalLayout {
+                                padding: root.narrow ? 16px : 28px;
+                                padding-right: max(root.narrow ? 16px : 28px, settings-view.visible-width - 760px);
+                                spacing: 16px;
+                                alignment: start;
+                                Text {
+                                    text: "Settings";
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    color: Theme.text;
+                                }
+                                Card {
+                                    VerticalLayout {
+                                        padding: 20px;
+                                        spacing: 12px;
+                                        Heading { text: "Formats"; }
+                                        Text {
+                                            text: "Installed when none is chosen. " + root.pref-text;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            Chip { text: "CLAP"; boxed: true; checked <=> root.pref-clap; }
+                                            Chip { text: "VST3"; boxed: true; checked <=> root.pref-vst3; }
+                                            Chip { text: "LV2"; boxed: true; checked <=> root.pref-lv2; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            ActionButton {
+                                                text: "Save";
+                                                emphasis: Emphasis.primary;
+                                                clicked => { root.save-formats(); }
+                                            }
+                                            ActionButton {
+                                                text: "Use every format";
+                                                clicked => { root.reset-formats(); }
+                                            }
+                                        }
+                                    }
+                                }
+                                Card {
+                                    VerticalLayout {
+                                        padding: 20px;
+                                        spacing: 12px;
+                                        Heading { text: "Where things go"; }
+                                        Text {
+                                            text: "Each must be a directory that exists, for instance on another disk. A location packages are installed in cannot be moved until they are removed.";
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                        }
+                                        for location in root.locations: VerticalLayout {
+                                            spacing: 8px;
+                                            Rectangle {
+                                                height: 1px;
+                                                background: Theme.line;
+                                            }
+                                            HorizontalLayout {
+                                                padding-top: 4px;
+                                                spacing: 12px;
+                                                Text {
+                                                    width: 100px;
+                                                    text: location.title;
+                                                    font-weight: 600;
+                                                    color: Theme.text;
+                                                }
+                                                Text {
+                                                    text: location.current;
+                                                    color: Theme.muted;
+                                                    wrap: char-wrap;
+                                                    horizontal-stretch: 1;
+                                                }
+                                            }
+                                            if !location.available: Text {
+                                                text: "Not there: is its disk mounted?";
+                                                color: Theme.danger;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                edit := Field {
+                                                    placeholder: "New directory, an absolute path";
+                                                    label: "New directory for " + location.title;
+                                                    accepted(text) => { root.set-location(location.kind, text); }
+                                                }
+                                                ActionButton {
+                                                    text: "Set";
+                                                    clicked => { root.set-location(location.kind, edit.text); }
+                                                }
+                                                ActionButton {
+                                                    text: "Default";
+                                                    enabled: location.configured;
+                                                    clicked => { root.reset-location(location.kind); }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -896,227 +1313,279 @@ export component AppWindow inherits Window {
             }
 
             // A newer Luthier is out.
-            if root.luthier-notice != "": HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 4px;
-                spacing: 12px;
-                Text {
-                    text: root.luthier-notice;
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                }
-                if root.luthier-upgradable: Button {
-                    text: "Upgrade Luthier (Ctrl+U)";
-                    enabled: !root.job-running;
-                    clicked => { root.luthier-upgrade-requested(); }
-                }
-            }
-
-            // An install or removal under way: what, and how far.
-            if root.job-running: HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 4px;
-                spacing: 12px;
-                Text {
-                    text: root.job-label;
-                    color: Palette.foreground;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                ProgressIndicator {
-                    width: 160px;
-                    indeterminate: root.job-progress < 0;
-                    progress: max(0, root.job-progress);
+            if root.luthier-notice != "": Rectangle {
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: Theme.gutter;
+                    padding-right: Theme.gutter;
+                    spacing: 12px;
+                    Text {
+                        text: root.luthier-notice;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if root.luthier-upgradable: ActionButton {
+                        text: "Upgrade Luthier";
+                        key: root.narrow ? "" : "Ctrl U";
+                        emphasis: Emphasis.primary;
+                        enabled: !root.job-running;
+                        clicked => { root.luthier-upgrade-requested(); }
+                    }
                 }
             }
 
             Rectangle {
-                height: 28px;
-                background: Palette.alternate-background;
+                height: 1px;
+                background: Theme.line;
+            }
+            Rectangle {
+                height: root.job-running ? 44px : 34px;
+                background: Theme.frame;
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 12px;
-                    Text {
-                        text: (root.busy ? "Working…  " : "") + root.status;
-                        color: Palette.alternate-foreground;
-                        vertical-alignment: center;
+                    padding-left: Theme.gutter;
+                    padding-right: Theme.gutter;
+                    spacing: 16px;
+                    // An install or removal under way: what, and how far.
+                    if root.job-running: Label {
+                        text: root.job-label;
+                        font-weight: 600;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    Text {
-                        visible: !root.narrow;
-                        text: root.area == Area.search ? "↓ list   Esc clear   Alt+C/V/L filter   F1 keys"
-                            : root.area == Area.list ? "j/k move   Enter details   i install   x remove   F1 keys"
-                            : "1 2 3 formats   i install   x remove   Esc back   F1 keys";
-                        color: Palette.alternate-foreground;
-                        opacity: 0.7;
-                        vertical-alignment: center;
+                    if root.job-running: VerticalLayout {
+                        alignment: center;
+                        ProgressBar {
+                            width: root.narrow ? 110px : 260px;
+                            progress: root.job-progress;
+                        }
+                    }
+                    if !root.job-running: Label {
+                        text: (root.busy ? "Working…  " : "") + root.status;
+                        font-size: 13px;
+                        color: Theme.muted;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if !root.narrow && !root.job-running: HorizontalLayout {
+                        spacing: 14px;
+                        for hint in root.hints: HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                KeyCap { text: hint.keys; }
+                            }
+                            Label {
+                                text: hint.action;
+                                font-size: 12px;
+                                color: Theme.muted;
+                            }
+                        }
                     }
                 }
             }
         }
-
 
         // Always there and hidden while closed, rather than made on opening,
         // so the keys above can reach its lines to scroll them. Hidden, it
         // draws nothing and takes no mouse input.
-        Rectangle {
+        Overlay {
             visible: root.dialog-open;
-            background: #00000088;
-            TouchArea {}
-            Rectangle {
-                width: min(parent.width - 32px, 560px);
-                height: min(parent.height - 32px, dialog.preferred-height);
-                border-radius: 8px;
-                background: Palette.background;
-                border-width: 1px;
-                border-color: Palette.border;
-                dialog := VerticalLayout {
-                    padding: 20px;
-                    spacing: 8px;
-                    Text {
-                        text: root.dialog-title;
-                        font-size: 18px;
-                        font-weight: 700;
-                        color: Palette.foreground;
-                        wrap: word-wrap;
-                    }
-                    // The plan scrolls; the title and the buttons stay.
-                    dialog-view := ScrollView {
-                        preferred-height: dialog-body.preferred-height;
-                        content-y <=> root.dialog-scroll;
-                        dialog-body := VerticalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            for line in root.dialog-lines: Text {
-                                text: line;
-                                color: Palette.foreground;
-                                wrap: word-wrap;
-                            }
-                            if root.dialog-refusal != "": Text {
-                                text: root.dialog-refusal;
-                                color: #d13438;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-                    HorizontalLayout {
+            tall: dialog.preferred-height;
+            dialog := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+                Text {
+                    text: root.dialog-title;
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                // The plan scrolls; the title and the buttons stay.
+                dialog-view := ScrollView {
+                    preferred-height: dialog-body.preferred-height;
+                    content-y <=> root.dialog-scroll;
+                    dialog-body := VerticalLayout {
+                        padding-right: 12px;
                         spacing: 8px;
-                        alignment: end;
-                        Button {
-                            text: root.dialog-confirm == "" ? "Close (Esc)" : "Cancel (Esc)";
-                            clicked => { root.dialog-dismissed(); }
+                        alignment: start;
+                        for line in root.dialog-lines: Text {
+                            text: line;
+                            color: Theme.text;
+                            wrap: word-wrap;
                         }
-                        if root.dialog-confirm != "": Button {
-                            text: root.dialog-confirm + " (Enter)";
-                            primary: true;
-                            clicked => { root.dialog-accepted(); }
+                        if root.dialog-refusal != "": Rectangle {
+                            border-radius: Theme.radius;
+                            background: Theme.danger-soft;
+                            VerticalLayout {
+                                padding: 12px;
+                                Text {
+                                    text: root.dialog-refusal;
+                                    color: Theme.danger;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    ActionButton {
+                        text: root.dialog-confirm == "" ? "Close" : "Cancel";
+                        key: "Esc";
+                        clicked => { root.dialog-dismissed(); }
+                    }
+                    if root.dialog-confirm != "": ActionButton {
+                        text: root.dialog-confirm;
+                        key: "Enter";
+                        emphasis: root.dialog-destructive ? Emphasis.danger : Emphasis.primary;
+                        clicked => { root.dialog-accepted(); }
                     }
                 }
             }
         }
-        if root.quit-open: Rectangle {
-            background: #00000088;
-            TouchArea {}
-            Rectangle {
-                width: min(parent.width - 32px, 480px);
-                height: min(parent.height - 32px, quit-question.preferred-height);
-                border-radius: 8px;
-                background: Palette.background;
-                border-width: 1px;
-                border-color: Palette.border;
-                quit-question := VerticalLayout {
-                    padding: 20px;
+        if root.quit-open: Overlay {
+            wide: 480px;
+            tall: quit-question.preferred-height;
+            quit-question := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: "Quit before it is done?";
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.job-label;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Quitting stops it now. What it finished stays installed. A package it was in the middle of placing is rolled back by Luthier's next install or upgrade, and a download it stopped resumes then.";
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    padding-top: 4px;
                     spacing: 8px;
-                    Text {
-                        text: "Quit before it is done?";
-                        font-size: 18px;
-                        font-weight: 700;
-                        color: Palette.foreground;
-                        wrap: word-wrap;
+                    alignment: end;
+                    ActionButton {
+                        text: "Keep working";
+                        key: "Esc";
+                        clicked => { root.quit-open = false; }
                     }
-                    Text {
-                        text: root.job-label;
-                        color: Palette.foreground;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: "Quitting stops it now. What it finished stays installed. A package it was in the middle of placing is rolled back by Luthier's next install or upgrade, and a download it stopped resumes then.";
-                        color: Palette.foreground;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-                        Button {
-                            text: "Keep working (Esc)";
-                            clicked => { root.quit-open = false; }
-                        }
-                        Button {
-                            text: "Quit anyway (Enter)";
-                            primary: true;
-                            clicked => { root.quit-confirmed(); }
-                        }
+                    ActionButton {
+                        text: "Quit anyway";
+                        key: "Enter";
+                        emphasis: Emphasis.danger;
+                        clicked => { root.quit-confirmed(); }
                     }
                 }
             }
         }
-        if root.help-open: Rectangle {
-            background: #00000088;
-            TouchArea {
-                clicked => { root.help-open = false; }
-            }
-            Rectangle {
-                width: min(parent.width - 32px, 520px);
-                height: min(parent.height - 32px, help.preferred-height);
-                border-radius: 8px;
-                background: Palette.background;
-                border-width: 1px;
-                border-color: Palette.border;
-                help := VerticalLayout {
-                    padding: 20px;
-                    spacing: 2px;
+        // As the confirmation: there while closed, so that keys can scroll it.
+        Overlay {
+            visible: root.help-open;
+            wide: 780px;
+            tall: help-title.preferred-height + help-body.preferred-height;
+            outside => { root.help-open = false; }
+            VerticalLayout {
+                help-title := HorizontalLayout {
+                    padding: 24px;
+                    padding-bottom: 12px;
                     Text {
                         text: "Keyboard";
-                        font-size: 18px;
+                        font-size: 20px;
                         font-weight: 700;
-                        color: Palette.foreground;
+                        color: Theme.text;
+                        horizontal-stretch: 1;
                     }
-                    Rectangle { height: 8px; }
-                    Shortcut { keys: "/  Ctrl+F"; action: "Search"; }
-                    Shortcut { keys: "Ctrl+H  Ctrl+L"; action: "Previous, next page"; }
-                    Shortcut { keys: "Ctrl+1 2 3 4"; action: "Search, Installed, Updates, Settings"; }
-                    Shortcut { keys: "↓  Enter  Tab"; action: "From search to the list"; }
-                    Shortcut { keys: "j k  ↑ ↓"; action: "Move in the list, scroll details"; }
-                    Shortcut { keys: "PgUp PgDn  u d"; action: "A page at a time"; }
-                    Shortcut { keys: "Home End  g G"; action: "First, last"; }
-                    Shortcut { keys: "Enter  →  l"; action: "Details of the selected package"; }
-                    Shortcut { keys: "Esc  ←  h"; action: "Back"; }
-                    Shortcut { keys: "i"; action: "Install, apply the formats ticked, reinstall, keep"; }
-                    Shortcut { keys: "x  Delete"; action: "Remove the package"; }
-                    Shortcut { keys: "u  Shift+U"; action: "Upgrade it (Updates page); upgrade all"; }
-                    Shortcut { keys: "Shift+A"; action: "Remove what nothing needs (Installed page)"; }
-                    Shortcut { keys: "1 2 3"; action: "Tick CLAP, VST3, LV2 (in details)"; }
-                    Shortcut { keys: "Enter y  Esc n"; action: "Answer a question: yes, no"; }
-                    Shortcut { keys: "j k  PgUp PgDn"; action: "Scroll a long confirmation (also ↑ ↓)"; }
-                    Shortcut { keys: "Alt+C V L B"; action: "Filter by CLAP, VST3, LV2, library"; }
-                    Shortcut { keys: "Alt+G  Alt+K"; action: "Next category, next kind"; }
-                    Shortcut { keys: "Alt+I  Alt+0"; action: "Installed or not; clear filters"; }
-                    Shortcut { keys: "Ctrl+R  F5"; action: "Update the package lists"; }
-                    Shortcut { keys: "Ctrl+U"; action: "Upgrade Luthier, when a new one is out"; }
-                    Shortcut { keys: "Ctrl+Q"; action: "Quit"; }
-                    Shortcut { keys: "F1  ?"; action: "This help (Esc closes)"; }
+                    ActionButton {
+                        text: "Close";
+                        key: "Esc";
+                        clicked => { root.help-open = false; }
+                    }
+                }
+                help-view := ScrollView {
+                    preferred-height: help-body.preferred-height;
+                    help-body := GridLayout {
+                        padding: 24px;
+                        padding-top: 4px;
+                        spacing-horizontal: 28px;
+                        spacing-vertical: 18px;
+                        Shortcuts {
+                            row: 0;
+                            col: 0;
+                            title: "Moving";
+                            hints: [
+                                { keys: "/  Ctrl F", action: "Search" },
+                                { keys: "Ctrl 1 2 3 4", action: "The four pages" },
+                                { keys: "Ctrl H  L", action: "Previous, next page" },
+                                { keys: "↓  Enter  Tab", action: "From search to the list" },
+                                { keys: "j k  ↑ ↓", action: "Move, scroll" },
+                                { keys: "PgUp PgDn  u d", action: "A page at a time" },
+                                { keys: "Home End  g G", action: "First, last" },
+                                { keys: "Enter  →  l", action: "Open the details" },
+                                { keys: "Esc  ←  h", action: "Back" },
+                            ];
+                        }
+                        Shortcuts {
+                            row: root.narrow ? 1 : 0;
+                            col: root.narrow ? 0 : 1;
+                            title: "The selected package";
+                            hints: [
+                                { keys: "i", action: "Install, apply formats" },
+                                { keys: "x  Delete", action: "Remove" },
+                                { keys: "u", action: "Upgrade, on Updates" },
+                                { keys: "1 2 3", action: "Tick CLAP, VST3, LV2" },
+                                { keys: "Enter y  Esc n", action: "Answer: yes, no" },
+                            ];
+                        }
+                        Shortcuts {
+                            row: root.narrow ? 2 : 1;
+                            col: 0;
+                            title: "Filters";
+                            hints: [
+                                { keys: "Alt C V L B", action: "CLAP VST3 LV2 Library" },
+                                { keys: "Alt G  Alt K", action: "Next category, next kind" },
+                                { keys: "Alt I", action: "Installed or not" },
+                                { keys: "Alt 0", action: "Clear the filters" },
+                            ];
+                        }
+                        Shortcuts {
+                            row: root.narrow ? 3 : 1;
+                            col: root.narrow ? 0 : 1;
+                            title: "Everything";
+                            hints: [
+                                { keys: "Shift U", action: "Upgrade all" },
+                                { keys: "Shift A", action: "Remove unneeded" },
+                                { keys: "Ctrl R  F5", action: "Update the package lists" },
+                                { keys: "Ctrl U", action: "Upgrade Luthier" },
+                                { keys: "Ctrl Q", action: "Quit" },
+                                { keys: "F1  ?", action: "This list" },
+                            ];
+                        }
+                    }
                 }
             }
         }
     }
+
+    // What the keys do where the keyboard is, along the bottom.
+    property <[Hint]> hints: root.area == Area.search
+        ? [{ keys: "↓", action: "List" }, { keys: "Esc", action: "Clear" }, { keys: "F1", action: "All keys" }]
+        : root.area == Area.list
+        ? [{ keys: "j k", action: "Move" }, { keys: "Enter", action: "Details" }, { keys: "F1", action: "All keys" }]
+        : root.area == Area.detail
+        ? [{ keys: "j k", action: "Scroll" }, { keys: "Esc", action: "Back" }, { keys: "F1", action: "All keys" }]
+        : [{ keys: "Tab", action: "Next field" }, { keys: "Ctrl F", action: "Search" }, { keys: "F1", action: "All keys" }];
 
     init => {
         root.focus-search();

@@ -34,9 +34,10 @@ compositor for server-side decorations, so:
 - GNOME, which offers no server-side decorations, gets the one winit draws;
 - on X11 the window manager decides, as for any X11 window.
 
-It is drawn in software, so there is no OpenGL to find. Below 680 pixels wide,
-as in a niri column, the list and the details stack instead of sitting side by
-side.
+It is drawn in software, so there is no OpenGL to find. The pages are in a
+sidebar, which keeps only its icons below 1080 pixels wide. Below 680, as in a
+niri column, they go across the top, and the list and the details stack
+instead of sitting side by side. Light or dark follows the desktop.
 
 ## Keyboard
 
@@ -46,7 +47,7 @@ Everything can be done from the keyboard; the mouse is optional.
 |---|---|
 | `/`, `Ctrl+F` | Search |
 | `Ctrl+H`, `Ctrl+L` | The page to the left, to the right (wraps round) |
-| `Ctrl+1` … `Ctrl+4` | The Search, Installed, Updates and Settings pages |
+| `Ctrl+1` … `Ctrl+4` | The Discover, Installed, Updates and Settings pages |
 | `↓`, `Enter`, `Tab` | From the search field to the list |
 | `j` `k`, `↑` `↓` | Move in the list; scroll the details |
 | `PgUp` `PgDn`, `u` `d` | A page at a time |
@@ -59,7 +60,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `Shift+A` | On Installed: remove what nothing needs (`autoremove`) |
 | `1` `2` `3` | In the details: tick CLAP, VST3, LV2 |
 | `Enter` / `y`, `Esc` / `n` | Confirm or cancel what is about to be done |
-| `j` `k`, `↑` `↓`, `PgUp` `PgDn` | In a confirmation: scroll a plan longer than the window |
+| `j` `k`, `↑` `↓`, `PgUp` `PgDn` | In a confirmation or the list of keys: scroll what is longer than the window |
 | `Alt+C` `Alt+V` `Alt+L` `Alt+B` | Filter by CLAP, VST3, LV2, library |
 | `Alt+G`, `Alt+K` | Next category, next kind |
 | `Alt+I` | Installed, not installed, or both |
@@ -77,7 +78,11 @@ press keys and check where the keyboard ends up, with no display.
 
 ## How it is built
 
-- `ui/app.slint` draws and maps keys. It decides nothing about packages.
+- `ui/app.slint` draws the window and maps keys. It decides nothing about
+  packages. Its colours and icons are in `ui/theme.slint` and `ui/icons/`,
+  its buttons, fields and lists of choices in `ui/widgets.slint`. The
+  software renderer draws no shadows and clips to rectangles only, so depth
+  is a border and a shade.
 - `src/main.rs` turns what luthier-core returns into rows and fields.
 - `src/worker.rs` runs luthier-core on a thread of its own with a tokio
   runtime, so the window never waits on it. Each request builds a fresh
@@ -95,7 +100,7 @@ LGPL-2.1-or-later; their "or later" is what lets them combine with it.
 
 ## Pages
 
-- **Search**: every package, narrowed by the query and the filter bar. The
+- **Discover**: every package, narrowed by the query and the filters. The
   query also matches tags, which a package's details list, so a word such as
   `drums` or `synth` finds packages of that kind.
 - **Installed**: what is installed; `Shift+A` removes what nothing needs.

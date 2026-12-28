@@ -15,6 +15,17 @@ about.
 
 ## [Unreleased]
 
+### Changed
+
+- The desktop app has a new design: pages in a sidebar that folds to icons
+  and then to a row across the top as the window narrows, packages told apart
+  by an icon for their category, filters as chips and lists beside the
+  search, and light and dark colours of its own. The Search page is called
+  Discover. Every key does what it did.
+- The desktop app's Installed page says what each package is, from the
+  package lists, and a page just opened no longer shows the rows of the one
+  before while its own are read.
+
 ## [0.10.0] — 2026-12-21
 
 ### Added

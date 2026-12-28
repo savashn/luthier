@@ -158,6 +158,17 @@ pub enum Planned {
   Recorded(String),
 }
 
+/// What the package lists say of a package, which the records of what is
+/// installed do not.
+#[derive(Debug, Clone, Default)]
+pub struct Listed {
+  pub category: String,
+  pub description: String,
+}
+
+/// Every package the lists carry, by ID.
+pub type Listing = BTreeMap<String, Listed>;
+
 #[derive(Debug)]
 pub enum Answer {
   Status(String),
@@ -168,10 +179,12 @@ pub enum Answer {
   Installed {
     generation: u64,
     results: Result<Vec<InstalledSummary>>,
+    listing: Listing,
   },
   Outdated {
     generation: u64,
     results: Result<Outdated>,
+    listing: Listing,
   },
   /// The settings as they now are, after a change if one was asked for.
   Settings {
@@ -309,14 +322,28 @@ impl Batch {
         generation,
         results: session(options).and_then(|s| s.search_filtered(&query, &filter)),
       }),
-      Some(Request::Installed { generation }) => deliver(Answer::Installed {
-        generation,
-        results: session(options).and_then(|s| s.list()),
-      }),
-      Some(Request::Outdated { generation }) => deliver(Answer::Outdated {
-        generation,
-        results: outdated(options).await,
-      }),
+      Some(Request::Installed { generation }) => {
+        let (results, listing) = match session(options) {
+          Ok(session) => (session.list(), listing(&session)),
+          Err(e) => (Err(e), Listing::new()),
+        };
+        deliver(Answer::Installed {
+          generation,
+          results,
+          listing,
+        });
+      }
+      Some(Request::Outdated { generation }) => {
+        let (results, listing) = match outdated(options).await {
+          Ok((outdated, listing)) => (Ok(outdated), listing),
+          Err(e) => (Err(e), Listing::new()),
+        };
+        deliver(Answer::Outdated {
+          generation,
+          results,
+          listing,
+        });
+      }
       _ => {}
     }
     if let Some(Request::Info { generation, id }) = self.info {
@@ -861,10 +888,27 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 /// `luthier outdated`, with the lists fetched first as the CLI does.
-async fn outdated(options: &Options) -> Result<Outdated> {
+async fn outdated(options: &Options) -> Result<(Outdated, Listing)> {
   let session = session(options)?;
   session.prepare(Prepare::Outdated).await?;
-  session.outdated()
+  Ok((session.outdated()?, listing(&session)))
+}
+
+/// What the lists say of every package. Only shown beside what is installed,
+/// so lists that cannot be read leave it empty rather than fail the page.
+fn listing(session: &Session) -> Listing {
+  session
+    .search_filtered("", &SearchFilter::default())
+    .unwrap_or_default()
+    .into_iter()
+    .map(|package| {
+      let listed = Listed {
+        category: package.category,
+        description: package.description.unwrap_or_default(),
+      };
+      (package.id, listed)
+    })
+    .collect()
 }
 
 /// Where the locations are read from: the layout before any is applied,
@@ -1067,9 +1111,9 @@ mod tests {
       vec![Request::Installed { generation: 2 }],
     );
     assert!(
-      answers
-        .iter()
-        .any(|a| matches!(a, Answer::Installed { generation: 2, results: Ok(r) } if r.is_empty())),
+      answers.iter().any(
+        |a| matches!(a, Answer::Installed { generation: 2, results: Ok(r), .. } if r.is_empty())
+      ),
       "{answers:?}"
     );
   }
@@ -1123,6 +1167,24 @@ mod tests {
   }
 
   #[test]
+  fn the_installed_page_comes_with_what_the_lists_say() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(
+      options(root.path()),
+      vec![Request::Installed { generation: 1 }],
+    );
+    let Some(Answer::Installed { listing, .. }) = answers
+      .iter()
+      .find(|a| matches!(a, Answer::Installed { .. }))
+    else {
+      panic!("no answer: {answers:?}");
+    };
+    let listed = listing.get("lsp-plugins").expect("a package of extras");
+    assert_eq!(listed.category, "effect");
+    assert!(!listed.description.is_empty());
+  }
+
+  #[test]
   fn nothing_installed_is_nothing_outdated() {
     let root = tempfile::tempdir().unwrap();
     let answers = ask(
@@ -1131,7 +1193,7 @@ mod tests {
     );
     assert!(
       answers.iter().any(
-        |a| matches!(a, Answer::Outdated { generation: 3, results: Ok(o) } if o.updates.is_empty())
+        |a| matches!(a, Answer::Outdated { generation: 3, results: Ok(o), .. } if o.updates.is_empty())
       ),
       "{answers:?}"
     );

@@ -1,4 +1,4 @@
-//! `luthier-desktop`: a prototype desktop front end.
+//! `luthier-desktop`: the desktop front end.
 //!
 //! It searches the package lists, lists what is installed and what can be
 //! upgraded, and shows a package's details; it installs, reinstalls,
@@ -26,16 +26,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use worker::{Action, Answer, Job, Options, PlanSummary, Planned, Request};
+use worker::{Action, Answer, Job, Listing, Options, PlanSummary, Planned, Request};
 
 slint::include_modules!();
 
 #[derive(Parser)]
-#[command(
-  name = "luthier-desktop",
-  version,
-  about = "Luthier's desktop front end (prototype)"
-)]
+#[command(name = "luthier-desktop", version, about = "Luthier's desktop app")]
 struct Args {
   /// Read and write under this directory instead of the real locations,
   /// as `luthier --root` does.
@@ -224,7 +220,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let front = front.clone();
     move |_| {
       if let Some(ui) = weak.upgrade() {
-        ui.set_has_detail(false);
+        clear_page(&ui, &front);
         request_page(&ui, &front);
       }
     }
@@ -410,6 +406,7 @@ fn main() -> Result<(), slint::PlatformError> {
   front.send(Request::Startup);
   // Once a start, as `luthier update` asks once a run.
   front.send(Request::NewerLuthier);
+  ui.set_loading(true);
   request_page(&ui, &front);
 
   ui.run()
@@ -565,6 +562,13 @@ fn set_status(ui: &AppWindow, front: &Front, status: &str) {
   ui.set_status(shown.into());
 }
 
+/// Takes the rows of the page just left off the one just opened, whose own
+/// may be a while: finding updates can need the network.
+fn clear_page(ui: &AppWindow, front: &Front) {
+  set_rows(ui, front, Vec::new(), "");
+  ui.set_loading(true);
+}
+
 /// Asks for what the current page lists. An empty search lists every
 /// package, so the lists can be browsed without knowing a name.
 fn request_page(ui: &AppWindow, front: &Front) {
@@ -659,7 +663,12 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       }
       match results {
         Ok(results) => {
-          let empty = format!("Nothing matches “{}”.", ui.get_query());
+          let query = ui.get_query();
+          let empty = if query.trim().is_empty() {
+            "No package matches these filters.".to_owned()
+          } else {
+            format!("Nothing matches “{}”.", query.trim())
+          };
           set_rows(ui, front, results.iter().map(search_row).collect(), &empty);
         }
         Err(e) => {
@@ -671,6 +680,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Installed {
       generation,
       results,
+      listing,
     } => {
       if !Generations::is_current(&front.generations.list, generation) {
         return;
@@ -679,7 +689,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         Ok(results) => set_rows(
           ui,
           front,
-          results.iter().map(installed_row).collect(),
+          results.iter().map(|p| installed_row(p, &listing)).collect(),
           "Nothing is installed yet.",
         ),
         Err(e) => {
@@ -691,6 +701,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Outdated {
       generation,
       results,
+      listing,
     } => {
       if !Generations::is_current(&front.generations.list, generation) {
         return;
@@ -710,7 +721,11 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           set_rows(
             ui,
             front,
-            outdated.updates.iter().map(update_row).collect(),
+            outdated
+              .updates
+              .iter()
+              .map(|u| update_row(u, &listing))
+              .collect(),
             "Everything is up to date.",
           );
         }
@@ -731,6 +746,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
             .iter()
             .map(|location| LocationRow {
               kind: location.kind.label().into(),
+              title: location_title(location.kind).into(),
               current: location
                 .paths
                 .iter()
@@ -758,7 +774,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
               "Now: {}. A package offering none of them installs what it offers.",
               formats
                 .iter()
-                .map(ToString::to_string)
+                .map(|f| format_name(&f.to_string()))
                 .collect::<Vec<_>>()
                 .join(", ")
             ),
@@ -841,6 +857,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
             Action::Upgrade => "Upgrade",
           };
           front.set_pending(Some(Pending::Packages { action, name, job }));
+          ui.set_dialog_destructive(matches!(action, Action::Remove | Action::Autoremove));
           open_dialog(ui, &title, summary, confirm);
         }
         Err(e) => {
@@ -857,6 +874,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         Ok(luthier) => {
           set_status(ui, front, "");
           front.set_pending(Some(Pending::Luthier(luthier.plan)));
+          ui.set_dialog_destructive(false);
           open_dialog(ui, "Upgrade Luthier?", luthier.summary, "Upgrade");
         }
         Err(e) => {
@@ -1013,51 +1031,105 @@ fn set_rows(ui: &AppWindow, front: &Front, rows: Vec<PackageRow>, empty: &str) {
   if rows.is_empty() {
     ui.set_has_detail(false);
   }
+  ui.set_loading(false);
   ui.set_empty_text(empty.into());
   ui.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
   ui.invoke_rows_replaced();
 }
 
+/// A format as it is written, from what core calls it.
+fn format_name(format: &str) -> String {
+  match format.parse::<Format>() {
+    Ok(Format::Library) => "Library".into(),
+    Ok(format) if luthier_core::formats::is_choosable(&format) => format.to_string().to_uppercase(),
+    _ => format.to_owned(),
+  }
+}
+
+fn format_names(formats: &[String], between: &str) -> String {
+  formats
+    .iter()
+    .map(|format| format_name(format))
+    .collect::<Vec<_>>()
+    .join(between)
+}
+
+fn location_title(kind: LocationKind) -> &'static str {
+  match kind {
+    LocationKind::Cache => "Downloads",
+    LocationKind::Libraries => "Libraries",
+    LocationKind::Plugins => "Plugins",
+    LocationKind::Clap => "CLAP",
+    LocationKind::Vst3 => "VST3",
+    LocationKind::Lv2 => "LV2",
+  }
+}
+
 fn search_row(result: &SearchResult) -> PackageRow {
-  let badge = match (&result.installed, &result.version) {
-    (Some(installed), Some(latest)) if installed == latest => "installed".to_owned(),
-    (Some(installed), _) => format!("installed {installed}"),
-    (None, _) => result.formats.join(" · "),
+  let (badge, standing) = match (&result.installed, &result.version) {
+    (Some(installed), Some(latest)) if installed != latest => {
+      (format!("Installed {installed}"), Standing::Installed)
+    }
+    (Some(_), _) => ("Installed".to_owned(), Standing::Installed),
+    (None, _) => (format_names(&result.formats, " · "), Standing::None),
   };
   PackageRow {
     id: result.id.as_str().into(),
     name: result.name.as_str().into(),
     summary: first_line(result.description.as_deref().unwrap_or("")).into(),
+    category: result.category.as_str().into(),
     version: result.version.as_deref().unwrap_or("").into(),
     badge: badge.into(),
+    standing,
   }
 }
 
-fn update_row(update: &AvailableUpdate) -> PackageRow {
+fn listed_category(listing: &Listing, id: &str) -> SharedString {
+  listing
+    .get(id)
+    .map(|listed| listed.category.as_str())
+    .unwrap_or_default()
+    .into()
+}
+
+fn update_row(update: &AvailableUpdate, listing: &Listing) -> PackageRow {
+  let (badge, standing) = match &update.pinned {
+    Some(pin) => (format!("Pinned at {pin}"), Standing::Pinned),
+    None => (update.available.clone(), Standing::Update),
+  };
   PackageRow {
     id: update.id.as_str().into(),
     name: update.name.as_str().into(),
     summary: format!("{} → {}", update.installed, update.available).into(),
+    category: listed_category(listing, &update.id),
     version: update.available.as_str().into(),
-    badge: match &update.pinned {
-      Some(pin) => format!("pinned at {pin}"),
-      None => "update".to_owned(),
-    }
-    .into(),
+    badge: badge.into(),
+    standing,
   }
 }
 
-fn installed_row(package: &InstalledSummary) -> PackageRow {
-  let badge = match &package.pinned {
-    Some(pin) => format!("pinned {pin}"),
-    None => package.reason.clone(),
+fn installed_row(package: &InstalledSummary, listing: &Listing) -> PackageRow {
+  let formats = format_names(&package.formats, " · ");
+  let (badge, standing) = match &package.pinned {
+    Some(pin) => (format!("Pinned at {pin}"), Standing::Pinned),
+    None if package.reason == "dependency" => ("Dependency".to_owned(), Standing::None),
+    None => (formats.clone(), Standing::None),
   };
+  // What it is, which its name alone may not say; a package no list carries
+  // any more still says what it is installed as.
+  let summary = listing
+    .get(&package.id)
+    .map(|listed| first_line(&listed.description))
+    .filter(|line| !line.is_empty())
+    .map_or(formats, str::to_owned);
   PackageRow {
     id: package.id.as_str().into(),
     name: package.name.as_str().into(),
-    summary: package.formats.join(" · ").into(),
+    summary: summary.into(),
+    category: listed_category(listing, &package.id),
     version: package.version.as_str().into(),
     badge: badge.into(),
+    standing,
   }
 }
 
@@ -1066,10 +1138,10 @@ fn first_line(text: &str) -> &str {
 }
 
 fn detail(info: &PackageInfo) -> Detail {
-  let mut fields: Vec<Field> = Vec::new();
+  let mut fields: Vec<Fact> = Vec::new();
   let mut add = |label: &str, value: String| {
     if !value.is_empty() {
-      fields.push(Field {
+      fields.push(Fact {
         label: label.into(),
         value: value.into(),
       });
@@ -1086,7 +1158,7 @@ fn detail(info: &PackageInfo) -> Detail {
       (None, _) => String::new(),
     },
   );
-  add("Formats", info.formats.join(", "));
+  add("Formats", format_names(&info.formats, ", "));
   add("Category", info.category.clone());
   // What the search also matches, so the details show which words find a
   // package like this one.
@@ -1096,10 +1168,6 @@ fn detail(info: &PackageInfo) -> Detail {
     "Licence",
     format!("{} ({})", info.license, info.license_kind),
   );
-  add("Authors", info.authors.join(", "));
-  add("Homepage", optional(&info.homepage));
-  add("Repository", optional(&info.repository));
-  add("Documentation", optional(&info.documentation));
   add("Source", info.registry.clone());
   add(
     "Install rules",
@@ -1120,6 +1188,15 @@ fn detail(info: &PackageInfo) -> Detail {
   Detail {
     id: info.id.as_str().into(),
     name: info.name.as_str().into(),
+    byline: info.authors.join(", ").into(),
+    version: info
+      .installed_version
+      .clone()
+      .or_else(|| info.latest_version.clone())
+      .unwrap_or_default()
+      .into(),
+    licence: info.license.as_str().into(),
+    category: info.category.as_str().into(),
     description: info.description.clone().unwrap_or_default().into(),
     fields: ModelRc::from(Rc::new(VecModel::from(fields))),
   }
@@ -1981,7 +2058,7 @@ mod tests {
     let ui = window(960);
     rows(&ui, 10);
     assert_eq!(ui.get_area(), Area::Search);
-    click(&ui, 100.0, 300.0);
+    click(&ui, 300.0, 400.0);
     assert_eq!(ui.get_area(), Area::List, "the click reached a row");
   }
 
@@ -1990,7 +2067,7 @@ mod tests {
     let ui = window(960);
     rows(&ui, 10);
     open_dialog(&ui, "Install Package 0?", PlanSummary::default(), "Install");
-    click(&ui, 100.0, 300.0);
+    click(&ui, 300.0, 400.0);
     assert_eq!(ui.get_area(), Area::Search, "the click reached no row");
   }
 
@@ -2384,5 +2461,289 @@ mod tests {
     ctrl(&ui, "u");
     assert_eq!(asked.get(), 1);
     assert_eq!(ui.get_query(), "", "nothing was typed into the field");
+  }
+
+  fn found(version: &str, installed: Option<&str>) -> SearchResult {
+    SearchResult {
+      id: "kick".into(),
+      name: "Kick".into(),
+      kind: "plugin".into(),
+      category: "instrument".into(),
+      tags: Vec::new(),
+      description: Some("  A drum.\nMore of it.".into()),
+      version: Some(version.into()),
+      installed: installed.map(str::to_owned),
+      formats: vec!["clap".into(), "library".into()],
+    }
+  }
+
+  #[test]
+  fn a_package_found_shows_its_category_formats_and_first_line() {
+    let row = search_row(&found("1.0.0", None));
+    assert_eq!(row.category, "instrument");
+    assert_eq!(row.badge, "CLAP · Library");
+    assert_eq!(row.summary, "A drum.");
+    assert_eq!(row.standing, Standing::None);
+  }
+
+  #[test]
+  fn a_package_found_that_is_installed_says_so() {
+    let row = search_row(&found("1.0.0", Some("1.0.0")));
+    assert_eq!(row.badge, "Installed");
+    assert_eq!(row.standing, Standing::Installed);
+  }
+
+  #[test]
+  fn a_package_found_that_is_installed_older_says_which() {
+    let row = search_row(&found("1.1.0", Some("1.0.0")));
+    assert_eq!(row.badge, "Installed 1.0.0");
+  }
+
+  fn listing(category: &str, description: &str) -> Listing {
+    Listing::from([(
+      "kick".to_owned(),
+      worker::Listed {
+        category: category.into(),
+        description: description.into(),
+      },
+    )])
+  }
+
+  fn installed(reason: &str, pinned: Option<&str>) -> InstalledSummary {
+    InstalledSummary {
+      id: "kick".into(),
+      name: "Kick".into(),
+      version: "1.0.0".into(),
+      formats: vec!["clap".into(), "vst3".into()],
+      reason: reason.into(),
+      pinned: pinned.map(str::to_owned),
+      installed_at: String::new(),
+      files: Vec::new(),
+    }
+  }
+
+  #[test]
+  fn an_installed_package_is_described_from_the_lists() {
+    let row = installed_row(
+      &installed("explicit", None),
+      &listing("instrument", "A drum."),
+    );
+    assert_eq!(row.category, "instrument");
+    assert_eq!(row.summary, "A drum.");
+    assert_eq!(row.badge, "CLAP · VST3");
+  }
+
+  #[test]
+  fn an_installed_package_no_list_carries_shows_its_formats() {
+    let row = installed_row(&installed("explicit", None), &Listing::new());
+    assert_eq!(row.category, "");
+    assert_eq!(row.summary, "CLAP · VST3");
+  }
+
+  #[test]
+  fn an_installed_dependency_says_so() {
+    let row = installed_row(&installed("dependency", None), &Listing::new());
+    assert_eq!(row.badge, "Dependency");
+  }
+
+  #[test]
+  fn an_installed_package_that_is_pinned_says_at_what() {
+    let row = installed_row(&installed("dependency", Some("1.0.0")), &Listing::new());
+    assert_eq!(row.badge, "Pinned at 1.0.0");
+    assert_eq!(row.standing, Standing::Pinned);
+  }
+
+  fn update(pinned: Option<&str>) -> AvailableUpdate {
+    AvailableUpdate {
+      id: "kick".into(),
+      name: "Kick".into(),
+      installed: "1.0.0".into(),
+      available: "1.1.0".into(),
+      pinned: pinned.map(str::to_owned),
+    }
+  }
+
+  #[test]
+  fn an_update_shows_both_versions() {
+    let row = update_row(&update(None), &listing("effect", ""));
+    assert_eq!(row.summary, "1.0.0 → 1.1.0");
+    assert_eq!(row.badge, "1.1.0");
+    assert_eq!(row.category, "effect");
+    assert_eq!(row.standing, Standing::Update);
+  }
+
+  #[test]
+  fn an_update_of_a_pinned_package_shows_the_pin() {
+    let row = update_row(&update(Some("1.0.0")), &Listing::new());
+    assert_eq!(row.badge, "Pinned at 1.0.0");
+    assert_eq!(row.standing, Standing::Pinned);
+  }
+
+  #[test]
+  fn a_page_just_opened_shows_no_rows_of_the_one_before() {
+    let ui = window(960);
+    rows(&ui, 3);
+    clear_page(&ui, &front());
+    assert_eq!(ui.get_rows().row_count(), 0);
+    assert!(!ui.get_has_detail());
+    assert!(ui.get_loading());
+  }
+
+  #[test]
+  fn a_page_is_no_longer_loading_once_its_rows_arrive() {
+    let ui = window(960);
+    clear_page(&ui, &front());
+    set_rows(&ui, &front(), Vec::new(), "Nothing is installed yet.");
+    assert!(!ui.get_loading());
+    assert_eq!(ui.get_empty_text(), "Nothing is installed yet.");
+  }
+
+  #[test]
+  fn a_page_that_cannot_be_read_is_no_longer_loading() {
+    let ui = window(960);
+    let front = front();
+    clear_page(&ui, &front);
+    let generation = Generations::next(&front.generations.list);
+    apply(
+      &ui,
+      Answer::Installed {
+        generation,
+        results: Err(luthier_core::Error::Io {
+          operation: "read",
+          path: "state.json".into(),
+          source: std::io::Error::other("no"),
+        }),
+        listing: Listing::new(),
+      },
+      &front,
+    );
+    assert!(!ui.get_loading());
+    assert!(ui.get_status().contains("Cannot read what is installed"));
+  }
+
+  #[test]
+  fn a_click_in_the_sidebar_changes_the_page() {
+    let ui = window(960);
+    click(&ui, 32.0, 128.0);
+    assert_eq!(ui.get_page(), Page::Installed);
+    click(&ui, 32.0, 172.0);
+    assert_eq!(ui.get_page(), Page::Updates);
+    click(&ui, 32.0, 84.0);
+    assert_eq!(ui.get_page(), Page::Search);
+    assert_eq!(ui.get_area(), Area::Search);
+  }
+
+  #[test]
+  fn a_click_along_the_top_of_a_narrow_window_changes_the_page() {
+    let ui = window(400);
+    click(&ui, 120.0, 26.0);
+    assert_eq!(ui.get_page(), Page::Installed);
+  }
+
+  #[test]
+  fn a_click_in_the_search_field_takes_the_keyboard_there() {
+    let ui = window(960);
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    click(&ui, 250.0, 36.0);
+    assert_eq!(ui.get_area(), Area::Search);
+    send(&ui, "a");
+    assert_eq!(ui.get_query(), "a");
+  }
+
+  #[test]
+  fn a_click_on_a_filter_leaves_the_keyboard_where_it_was() {
+    let ui = window(960);
+    rows(&ui, 3);
+    let changes = counter();
+    ui.on_filters_changed({
+      let changes = changes.clone();
+      move || changes.set(changes.get() + 1)
+    });
+    send(&ui, Key::DownArrow);
+    click(&ui, 100.0, 81.0);
+    assert!(ui.get_filter_clap());
+    assert_eq!(changes.get(), 1);
+    send(&ui, "j");
+    assert_eq!(ui.get_current(), 1, "the list still has the keyboard");
+  }
+
+  /// A window whose category was chosen with the mouse and these keys.
+  fn category_chosen_with(keys: &[SharedString]) -> AppWindow {
+    let ui = window(960);
+    ui.set_categories(ModelRc::from(Rc::new(VecModel::from(vec![
+      SharedString::from("All categories"),
+      SharedString::from("instrument"),
+      SharedString::from("effect"),
+    ]))));
+    click(&ui, 130.0, 121.0);
+    for key in keys {
+      send(&ui, key.clone());
+    }
+    ui
+  }
+
+  #[test]
+  fn a_list_of_choices_is_answered_with_the_keys() {
+    let ui = category_chosen_with(&["j".into(), Key::DownArrow.into(), Key::Return.into()]);
+    assert_eq!(ui.get_category_index(), 2);
+  }
+
+  #[test]
+  fn a_list_of_choices_stops_at_its_last() {
+    let down: SharedString = Key::DownArrow.into();
+    let keys = [down.clone(), down.clone(), down, Key::Return.into()];
+    assert_eq!(category_chosen_with(&keys).get_category_index(), 2);
+  }
+
+  #[test]
+  fn escape_closes_a_list_of_choices_and_chooses_nothing() {
+    let ui = category_chosen_with(&["j".into(), Key::Escape.into()]);
+    assert_eq!(ui.get_category_index(), 0);
+    send(&ui, "a");
+    assert_eq!(ui.get_query(), "a", "the keyboard is back in the search");
+  }
+
+  fn asked(action: Action) -> AppWindow {
+    let ui = window(960);
+    let front = front();
+    let generation = planning(&front, "Kick");
+    apply(
+      &ui,
+      Answer::Plan {
+        generation,
+        action,
+        plan: Ok(Planned::Ask {
+          summary: PlanSummary::default(),
+          job: Job::Install {
+            id: "kick".into(),
+            formats: None,
+            force: false,
+          },
+        }),
+      },
+      &front,
+    );
+    ui
+  }
+
+  #[test]
+  fn a_removal_is_confirmed_with_a_warning_button() {
+    assert!(asked(Action::Remove).get_dialog_destructive());
+  }
+
+  #[test]
+  fn removing_the_unneeded_is_confirmed_with_a_warning_button() {
+    assert!(asked(Action::Autoremove).get_dialog_destructive());
+  }
+
+  #[test]
+  fn an_install_is_confirmed_without_a_warning() {
+    assert!(!asked(Action::Install).get_dialog_destructive());
+  }
+
+  #[test]
+  fn an_upgrade_is_confirmed_without_a_warning() {
+    assert!(!asked(Action::Upgrade).get_dialog_destructive());
   }
 }
