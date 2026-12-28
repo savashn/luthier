@@ -3074,4 +3074,47 @@ mod tests {
     send(&ui, Key::Return);
     assert_eq!(asked.borrow().last().unwrap(), "a");
   }
+
+  /// The details with everything they can offer, in a window `width` wide.
+  fn crowded_details(width: u32) -> AppWindow {
+    let ui = window(width);
+    ui.set_page(Page::Updates);
+    rows(&ui, 3);
+    let formats: Vec<String> = ["clap", "vst3", "lv2"].map(str::to_owned).into();
+    show_detail(
+      &ui,
+      &front(),
+      &PackageInfo {
+        homepage: Some("https://a.example".into()),
+        repository: Some("https://b.example".into()),
+        documentation: Some("https://c.example".into()),
+        formats: formats.clone(),
+        installed_formats: formats.clone(),
+        shown_formats: formats,
+        installed_version: Some("1.0.0".into()),
+        ..info_tagged(&[])
+      },
+      true,
+    );
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    ui
+  }
+
+  #[test]
+  fn the_details_fit_beside_the_list_in_the_least_width_that_shows_both() {
+    let ui = crowded_details(680);
+    assert!(!ui.get_narrow());
+    assert!(ui.get_detail_fits());
+  }
+
+  #[test]
+  fn the_details_fit_a_narrow_window() {
+    assert!(crowded_details(400).get_detail_fits());
+  }
+
+  #[test]
+  fn the_details_fit_the_narrowest_window() {
+    assert!(crowded_details(320).get_detail_fits());
+  }
 }

@@ -379,6 +379,10 @@ export component AppWindow inherits Window {
     out property <bool> narrow: root.width < 680px;
     property <bool> show-list: root.page != Page.settings && (!root.narrow || root.area != Area.detail);
     property <bool> show-detail: root.page != Page.settings && (!root.narrow || root.area == Area.detail);
+    // Nothing in the details is cut off at the side.
+    out property <bool> detail-fits: detail-view.content-width <= detail-view.visible-width;
+    // The details have little width, however wide the window is.
+    property <bool> tight: detail-pane.width < 440px;
     // Room for the words of the sidebar as well as both panes.
     property <bool> roomy: root.width >= 1080px;
     property <bool> filtering: root.filter-clap || root.filter-vst3 || root.filter-lv2 || root.filter-library
@@ -1044,9 +1048,9 @@ export component AppWindow inherits Window {
                             detail-view := ScrollView {
                                 content-y <=> root.detail-scroll;
                                 VerticalLayout {
-                                    padding: root.narrow ? 16px : 28px;
+                                    padding: root.tight ? 16px : 28px;
                                     // Lines longer than this are hard to read.
-                                    padding-right: max(root.narrow ? 16px : 28px, detail-view.visible-width - 760px);
+                                    padding-right: max(root.tight ? 16px : 28px, detail-view.visible-width - 760px);
                                     spacing: 20px;
                                     alignment: start;
 
@@ -1085,9 +1089,10 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
-                                    if root.has-detail: HorizontalLayout {
+                                    // Rows of what may not all fit side by
+                                    // side: they wrap.
+                                    if root.has-detail: FlexboxLayout {
                                         spacing: 6px;
-                                        alignment: start;
                                         if root.detail-installed: Pill {
                                             text: root.detail-dependency ? "Installed as a dependency" : "Installed";
                                             tone: Tone.good;
@@ -1117,9 +1122,8 @@ export component AppWindow inherits Window {
                                                     font-weight: 600;
                                                     color: Theme.muted;
                                                 }
-                                                HorizontalLayout {
+                                                FlexboxLayout {
                                                     spacing: 8px;
-                                                    alignment: start;
                                                     if root.offers-clap: Chip {
                                                         text: "CLAP";
                                                         key: "1";
@@ -1143,9 +1147,8 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
                                             }
-                                            HorizontalLayout {
+                                            FlexboxLayout {
                                                 spacing: 8px;
-                                                alignment: start;
                                                 if root.page == Page.updates: ActionButton {
                                                     text: "Upgrade";
                                                     key: "u";
@@ -1186,13 +1189,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    if root.has-detail && root.detail.links.length > 0: HorizontalLayout {
+                                    if root.has-detail && root.detail.links.length > 0: FlexboxLayout {
                                         spacing: 8px;
-                                        alignment: start;
                                         for link[index] in root.detail.links: ActionButton {
                                             text: link.label;
-                                            key: index == 0 && !root.narrow ? "o" : "";
-                                            icon: root.narrow ? @image-url("") : Icons.external;
+                                            key: index == 0 ? "o" : "";
+                                            icon: Icons.external;
                                             clicked => { root.open-link(link.url); }
                                         }
                                     }
@@ -1212,7 +1214,7 @@ export component AppWindow inherits Window {
                                                     padding-bottom: 10px;
                                                     spacing: 12px;
                                                     Text {
-                                                        width: root.narrow ? 88px : 120px;
+                                                        width: root.tight ? 88px : 120px;
                                                         text: field.label;
                                                         font-size: 13px;
                                                         color: Theme.muted;
