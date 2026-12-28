@@ -3463,4 +3463,31 @@ mod tests {
     let asked: Vec<Request> = asked.try_iter().collect();
     assert!(matches!(asked.as_slice(), [Request::CountUpdates]));
   }
+
+  /// Presses `key` with Shift held.
+  fn shift(ui: &AppWindow, key: Key) {
+    let shift: SharedString = Key::Shift.into();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+      text: shift.clone(),
+    });
+    send(ui, key);
+    ui.window()
+      .dispatch_event(WindowEvent::KeyReleased { text: shift });
+  }
+
+  #[test]
+  fn shift_and_an_arrow_in_a_value_stay_with_it() {
+    let (ui, _) = copying_window();
+    shift(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_area(), Area::Detail);
+    shift(&ui, Key::DownArrow);
+    assert_eq!(ui.get_detail_scroll(), 0.0);
+  }
+
+  #[test]
+  fn an_arrow_alone_in_a_value_still_goes_back() {
+    let (ui, _) = copying_window();
+    send(&ui, Key::LeftArrow);
+    assert_eq!(ui.get_area(), Area::List);
+  }
 }

@@ -738,7 +738,13 @@ export component AppWindow inherits Window {
                 return reject;
             }
 
-            // The detail pane.
+            // The detail pane. With Shift, in a value being copied, these
+            // extend what is selected.
+            if event.modifiers.shift && !detail-scope.has-focus
+                && (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow
+                    || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End) {
+                return reject;
+            }
             if event.text == Key.Escape || event.text == Key.LeftArrow || event.text == "h" || event.text == Key.Backtab {
                 root.focus-list();
                 return accept;
