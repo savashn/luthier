@@ -32,6 +32,12 @@ about.
   package lists, and a page just opened no longer shows the rows of the one
   before while its own are read.
 
+### Fixed
+
+- In a narrow window of the desktop app a click on a package opens its
+  details. Only a key did, so with the mouse nothing could be installed or
+  removed there.
+
 ## [0.10.0] — 2026-12-21
 
 ### Added

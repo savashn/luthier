@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 820 tests (159 the GUI's), fully offline
+cargo test --workspace                     # 841 tests (180 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -356,6 +356,13 @@ the crate map keeps that out of `luthier-manifest`.
   variables reach only hosts started from that shell, and every environment
   duplicated its sample libraries. Reproducibility is `export`/`import
   --prune`, pins and the Home Manager module. Do not bring environments back.
+- **The desktop app opens a browser itself, not through Slint.**
+  `nix/desktop.nix` and `packaging/appimage-AppRun` add libraries to
+  `LD_LIBRARY_PATH` that are for the app alone, and Slint's
+  `Platform.open-url` passes the whole environment on, so a browser built
+  against others could fail to start with nothing said. The wrappers save
+  what the path was in `LUTHIER_LD_LIBRARY_PATH` and `browser.rs` gives the
+  opener that. A wrapper that adds to the path must save it first.
 - **Build nothing that needs the network or a CA store eagerly.** The HTTP
   client is built on the first request (`Downloader::client`): the Nix
   sandbox has no CA store, and building it up front panicked every test that
