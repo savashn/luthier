@@ -75,7 +75,9 @@ Letters are commands only in the list and the details. In the search field
 they are text, and only `Ctrl` shortcuts and function keys act.
 
 The keyboard map is tested headless (`cargo test -p luthier-desktop`): the tests
-press keys and check where the keyboard ends up, with no display.
+press keys and check where the keyboard ends up, with no display. They do need
+a font, and fontconfig to find it: some click on what the window laid out, and
+without one text takes no room. `nix/desktop.nix` gives its sandbox both.
 
 ## How it is built
 

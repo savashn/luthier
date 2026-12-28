@@ -17,6 +17,8 @@
   libxi,
   libxrandr,
   libxcb,
+  makeFontsConf,
+  dejavu_fonts,
   versionCheckHook,
   luthier,
 }:
@@ -60,6 +62,16 @@ let
       "--package"
       "luthier-desktop"
     ];
+
+    # The tests click on what the window laid out and scroll it, and with no
+    # font text takes no room. The sandbox has neither fonts nor the
+    # fontconfig that Slint opens at run time to find them.
+    preCheck = ''
+      export FONTCONFIG_FILE=${makeFontsConf { fontDirectories = [ dejavu_fonts ]; }}
+      export LD_LIBRARY_PATH=${lib.makeLibraryPath [ fontconfig ]}
+      # Where fontconfig may write its cache; $HOME is not there to.
+      export XDG_CACHE_HOME=$(mktemp -d)
+    '';
 
     # What the library path was is kept for the browser the app opens, which
     # must not be given these libraries.
