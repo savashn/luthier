@@ -1,0 +1,579 @@
+// The window's own controls. They draw and report; none knows what a package
+// is. A click never takes the keyboard from where it was, so the list keeps
+// answering keys after a button is pressed; Tab does, on the Settings page.
+
+import { Theme, Icons } from "theme.slint";
+
+export component Label inherits Text {
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+export component Heading inherits Text {
+    color: Theme.text;
+    font-size: 16px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+export component Icon inherits Image {
+    in property <color> colour: Theme.text;
+    width: 18px;
+    height: 18px;
+    colorize: root.colour;
+    image-fit: contain;
+    accessible-role: none;
+}
+
+// A key, as it is written on the keyboard.
+export component KeyCap inherits Rectangle {
+    in property <string> text;
+    in property <color> colour: Theme.muted;
+    height: 18px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.colour.with-alpha(0.45);
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        Text {
+            text: root.text;
+            font-size: 11px;
+            color: root.colour;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// Where the keyboard is, among the controls Tab walks.
+export component FocusRing inherits Rectangle {
+    border-radius: Theme.radius + 3px;
+    border-width: 2px;
+    border-color: Theme.accent;
+}
+
+export enum Emphasis { plain, primary, danger }
+
+export component ActionButton inherits Rectangle {
+    in property <string> text;
+    // The key that does the same; empty for none.
+    in property <string> key;
+    in property <image> icon;
+    in property <Emphasis> emphasis;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    property <bool> filled: root.emphasis != Emphasis.plain;
+    property <color> fill: root.emphasis == Emphasis.primary ? Theme.accent
+        : root.emphasis == Emphasis.danger ? Theme.danger
+        : Theme.surface;
+    property <color> ink: root.emphasis == Emphasis.primary ? Theme.on-accent
+        : root.emphasis == Emphasis.danger ? Theme.on-danger
+        : Theme.text;
+
+    height: 36px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: root.filled ? 0px : 1px;
+    border-color: Theme.outline;
+    opacity: root.enabled ? 1 : 0.45;
+    background: touch.pressed && root.enabled ? root.fill.mix(root.ink, 0.82)
+        : touch.has-hover && root.enabled ? root.fill.mix(root.ink, 0.92)
+        : root.fill;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.icon;
+                colour: root.ink;
+                width: 16px;
+                height: 16px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.key != "": VerticalLayout {
+            alignment: center;
+            KeyCap {
+                text: root.key;
+                colour: root.ink;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus: FocusRing {
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+    }
+}
+
+// Something on or off. `boxed` draws a tick box, for a choice that is acted
+// on later; without it, it is a filter that acts at once.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    in property <bool> boxed;
+    in-out property <bool> checked;
+    callback toggled;
+
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+
+    height: 30px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: root.boxed ? Theme.radius : 15px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.outline;
+    background: root.checked ? Theme.accent-soft
+        : touch.has-hover ? Theme.hover : transparent;
+
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+
+    HorizontalLayout {
+        padding-left: root.boxed ? 9px : 12px;
+        padding-right: root.boxed ? 9px : 12px;
+        spacing: 7px;
+        alignment: center;
+        if root.boxed: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border-width: root.checked ? 0px : 1.5px;
+                border-color: Theme.muted;
+                background: root.checked ? Theme.accent : transparent;
+                if root.checked: Icon {
+                    width: 14px;
+                    height: 14px;
+                    source: Icons.check;
+                    colour: Theme.on-accent;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.checked && !root.boxed ? Theme.accent : Theme.text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.key != "": VerticalLayout {
+            alignment: center;
+            KeyCap { text: root.key; }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggle(); }
+    }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    if focus.has-focus: FocusRing {
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+    }
+}
+
+// One of a short list. The first means "all", for which the control shows
+// what it narrows instead.
+export component Select inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <string> label;
+    callback selected;
+    property <bool> narrowing: root.current-index > 0;
+    property <length> item-height: 34px;
+
+    height: 30px;
+    min-width: 60px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.narrowing ? Theme.accent : Theme.outline;
+    background: root.narrowing ? Theme.accent-soft
+        : touch.has-hover ? Theme.hover : transparent;
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.model[root.current-index];
+    accessible-expandable: true;
+    accessible-action-expand => { popup.show(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 2px;
+        Text {
+            text: root.narrowing ? root.model[root.current-index] : root.label;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.narrowing ? Theme.accent : Theme.text;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                source: Icons.chevron-down;
+                colour: root.narrowing ? Theme.accent : Theme.muted;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        y: root.height + 4px;
+        width: max(root.width, 180px);
+        height: root.model.length * root.item-height + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: choosing;
+        choosing := FocusScope {
+            property <int> at: root.current-index;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    popup.close();
+                } else if event.text == Key.DownArrow || event.text == "j" {
+                    self.at = min(self.at + 1, root.model.length - 1);
+                } else if event.text == Key.UpArrow || event.text == "k" {
+                    self.at = max(self.at - 1, 0);
+                } else if event.text == Key.Return || event.text == " " {
+                    root.current-index = self.at;
+                    popup.close();
+                    root.selected();
+                }
+                accept
+            }
+            Rectangle {
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.outline;
+                VerticalLayout {
+                    padding: 4px;
+                    for choice[index] in root.model: Rectangle {
+                        height: root.item-height;
+                        border-radius: 6px;
+                        background: index == choosing.at || item.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: choice;
+                        accessible-item-selected: index == root.current-index;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Label {
+                                text: choice;
+                                font-size: 13px;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            if index == root.current-index: VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    width: 16px;
+                                    height: 16px;
+                                    source: Icons.check;
+                                    colour: Theme.accent;
+                                }
+                            }
+                        }
+                        item := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.current-index = index;
+                                popup.close();
+                                root.selected();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A line to type in.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label: root.placeholder;
+    in property <string> key;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+
+    public function take-focus() { input.focus(); }
+    public function select-all() { input.select-all(); }
+
+    height: 36px;
+    min-width: 80px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: Theme.radius;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.outline;
+    background: Theme.surface;
+    forward-focus: input;
+
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Cut";
+                activated => { input.cut(); }
+            }
+            MenuItem {
+                title: "Copy";
+                activated => { input.copy(); }
+            }
+            MenuItem {
+                title: "Paste";
+                activated => { input.paste(); }
+            }
+            MenuItem {
+                title: "Select all";
+                activated => { input.select-all(); }
+            }
+        }
+        // The margins take the keyboard too, not only the text.
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            spacing: 8px;
+            if root.icon.width > 0: VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: root.icon;
+                    colour: input.has-focus ? Theme.accent : Theme.muted;
+                }
+            }
+            view := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                Text {
+                    visible: input.text == "" && input.preedit-text == "";
+                    width: 100%;
+                    height: 100%;
+                    text: root.placeholder;
+                    color: Theme.muted;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                input := TextInput {
+                    // Follows the cursor through a text longer than the field.
+                    property <length> shift;
+                    x: min(0px, max(parent.width - self.width, self.shift));
+                    width: max(parent.width, self.preferred-width + self.text-cursor-width);
+                    height: 100%;
+                    single-line: true;
+                    enabled: root.enabled;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent;
+                    selection-foreground-color: Theme.on-accent;
+                    vertical-alignment: center;
+                    accessible-role: text-input;
+                    accessible-label: root.label;
+                    accessible-value <=> self.text;
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(self.text); }
+                    cursor-position-changed(at) => {
+                        if at.x + self.shift < 0px {
+                            self.shift = -at.x;
+                        } else if at.x + self.shift > parent.width - self.text-cursor-width {
+                            self.shift = parent.width - at.x - self.text-cursor-width;
+                        }
+                    }
+                }
+            }
+            if root.key != "" && input.text == "" && !input.has-focus: VerticalLayout {
+                alignment: center;
+                KeyCap { text: root.key; }
+            }
+            if input.text != "" && root.icon.width > 0: VerticalLayout {
+                alignment: center;
+                clear := TouchArea {
+                    width: 22px;
+                    height: 22px;
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Clear";
+                    accessible-action-default => { self.clicked(); }
+                    clicked => {
+                        input.text = "";
+                        root.edited("");
+                        input.focus();
+                    }
+                    Rectangle {
+                        border-radius: 6px;
+                        background: clear.has-hover ? Theme.hover : transparent;
+                        Icon {
+                            width: 14px;
+                            height: 14px;
+                            source: Icons.close;
+                            colour: Theme.muted;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CategoryTile inherits Rectangle {
+    in property <string> category;
+    in property <length> size: 40px;
+    property <color> tint: Theme.category-colour(root.category);
+    width: root.size;
+    height: root.size;
+    border-radius: root.size * 0.25;
+    background: root.tint.with-alpha(Theme.dark ? 0.16 : 0.12);
+    Icon {
+        width: root.size * 0.5;
+        height: root.size * 0.5;
+        source: Theme.category-icon(root.category);
+        colour: root.tint;
+    }
+}
+
+export enum Tone { plain, good, warning }
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <Tone> tone;
+    property <color> ink: root.tone == Tone.good ? Theme.accent
+        : root.tone == Tone.warning ? Theme.warning : Theme.muted;
+    height: 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 11px;
+    background: root.tone == Tone.good ? Theme.accent-soft
+        : root.tone == Tone.warning ? Theme.warning-soft : Theme.hover;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.ink;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.card-radius;
+    border-width: 1px;
+    border-color: Theme.line;
+}
+
+// How far a job is; below zero, that it runs.
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.line;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value: root.progress < 0 ? "" : round(root.progress * 100) + "%";
+    if root.progress >= 0: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.progress, 0, 1);
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+    if root.progress < 0: Rectangle {
+        x: (mod(animation-tick(), 1600ms) / 1600ms * 1.35 - 0.35) * parent.width;
+        width: parent.width * 0.35;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+// A question over the window. Everything under it is dimmed and takes no
+// mouse input.
+export component Overlay inherits Rectangle {
+    in property <length> wide: 560px;
+    in property <length> tall;
+    callback outside;
+    background: Theme.scrim;
+    TouchArea {
+        clicked => { root.outside(); }
+    }
+    Rectangle {
+        width: min(parent.width - 32px, root.wide);
+        height: min(parent.height - 32px, root.tall);
+        border-radius: 14px;
+        background: Theme.background;
+        border-width: 1px;
+        border-color: Theme.outline;
+        TouchArea { }
+        @children
+    }
+}

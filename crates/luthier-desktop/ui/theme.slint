@@ -1,0 +1,76 @@
+// Colours, icons and sizes, in one place. Light or dark follows the desktop,
+// through the palette of Slint's own widgets, which draw the scroll bars.
+//
+// Every text colour here is at least 4.5:1 on the backgrounds it is used on.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    // Three depths: the frame around the content, the content, and what
+    // lies on it.
+    out property <color> frame: dark ? #0d100f : #eaeeec;
+    out property <color> background: dark ? #131715 : #f7f9f8;
+    out property <color> surface: dark ? #1b201e : #ffffff;
+    out property <color> hover: dark ? #232927 : #e6ebe8;
+    out property <color> line: dark ? #2b3230 : #d8dfdb;
+    // Around something to type or click in.
+    out property <color> outline: dark ? #46504c : #b3beb8;
+
+    out property <color> text: dark ? #e8edea : #17201c;
+    out property <color> muted: dark ? #9ba6a1 : #56615c;
+
+    out property <color> accent: dark ? #7ccfae : #17664a;
+    out property <color> on-accent: dark ? #0a1f17 : #ffffff;
+    out property <color> accent-soft: dark ? #1b3329 : #d8ebe2;
+    out property <color> warning: dark ? #e9b872 : #7d4b00;
+    out property <color> warning-soft: dark ? #35291a : #faead0;
+    out property <color> danger: dark ? #f1948a : #b3261e;
+    out property <color> on-danger: dark ? #2d0a07 : #ffffff;
+    out property <color> danger-soft: dark ? #3a211e : #fae2df;
+    out property <color> scrim: dark ? #000000a0 : #0f171366;
+
+    out property <length> radius: 8px;
+    out property <length> card-radius: 12px;
+    out property <length> gutter: 16px;
+
+    // A category is told by its icon; the tint only groups them at a glance.
+    public pure function category-colour(category: string) -> color {
+        category == "instrument" ? (dark ? #7ccfae : #17664a)
+            : category == "effect" ? (dark ? #a9b8f7 : #3d4fa8)
+            : category == "utility" ? (dark ? #e9b872 : #7d4b00)
+            : category == "sample-library" ? (dark ? #eda4bd : #96305a)
+            : root.muted
+    }
+    public pure function category-icon(category: string) -> image {
+        category == "instrument" ? Icons.instrument
+            : category == "effect" ? Icons.effect
+            : category == "utility" ? Icons.utility
+            : category == "sample-library" ? Icons.library
+            : category == "preset-pack" ? Icons.preset
+            : category == "pack" ? Icons.pack
+            : Icons.installed
+    }
+}
+
+export global Icons {
+    out property <image> logo: @image-url("icons/logo.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> installed: @image-url("icons/installed.svg");
+    out property <image> updates: @image-url("icons/updates.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> keyboard: @image-url("icons/keyboard.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-left: @image-url("icons/chevron-left.svg");
+    out property <image> external: @image-url("icons/external.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> instrument: @image-url("icons/instrument.svg");
+    out property <image> effect: @image-url("icons/effect.svg");
+    out property <image> utility: @image-url("icons/utility.svg");
+    out property <image> library: @image-url("icons/library.svg");
+    out property <image> preset: @image-url("icons/preset.svg");
+    out property <image> pack: @image-url("icons/pack.svg");
+}
