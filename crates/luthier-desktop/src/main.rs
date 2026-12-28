@@ -226,6 +226,17 @@ fn main() -> Result<(), slint::PlatformError> {
       }
     }
   });
+  ui.on_open_link({
+    let weak = ui.as_weak();
+    let front = front.clone();
+    move |url| {
+      if let Some(ui) = weak.upgrade()
+        && !ui.invoke_browse(url.clone())
+      {
+        set_status(&ui, &front, &format!("Could not open a browser for {url}"));
+      }
+    }
+  });
   let moving = Rc::new(Timer::default());
   ui.on_current_changed({
     let weak = ui.as_weak();
@@ -1147,6 +1158,29 @@ fn first_line(text: &str) -> &str {
   text.lines().next().unwrap_or("").trim()
 }
 
+/// The pages a package names, each once, the website first. Only what a
+/// browser opens as a page: the addresses come from the package lists, and
+/// handing the desktop any other scheme could open a file or start a program.
+fn links(info: &PackageInfo) -> Vec<Link> {
+  let mut links: Vec<Link> = Vec::new();
+  for (label, url) in [
+    ("Website", &info.homepage),
+    ("Source code", &info.repository),
+    ("Manual", &info.documentation),
+  ] {
+    if let Some(url) = url
+      && (url.starts_with("https://") || url.starts_with("http://"))
+      && !links.iter().any(|link| link.url == url.as_str())
+    {
+      links.push(Link {
+        label: label.into(),
+        url: url.as_str().into(),
+      });
+    }
+  }
+  links
+}
+
 fn detail(info: &PackageInfo) -> Detail {
   let mut fields: Vec<Fact> = Vec::new();
   let mut add = |label: &str, value: String| {
@@ -1208,6 +1242,7 @@ fn detail(info: &PackageInfo) -> Detail {
     licence: info.license.as_str().into(),
     category: info.category.as_str().into(),
     description: info.description.clone().unwrap_or_default().into(),
+    links: ModelRc::from(Rc::new(VecModel::from(links(info)))),
     fields: ModelRc::from(Rc::new(VecModel::from(fields))),
   }
 }
@@ -2473,6 +2508,46 @@ mod tests {
     assert_eq!(ui.get_query(), "", "nothing was typed into the field");
   }
 
+  fn linked(homepage: &str, repository: &str, documentation: &str) -> Vec<(String, String)> {
+    let some = |url: &str| (!url.is_empty()).then(|| url.to_owned());
+    let info = PackageInfo {
+      homepage: some(homepage),
+      repository: some(repository),
+      documentation: some(documentation),
+      ..info_tagged(&[])
+    };
+    links(&info)
+      .iter()
+      .map(|link| (link.label.to_string(), link.url.to_string()))
+      .collect()
+  }
+
+  #[test]
+  fn the_details_link_to_the_website_first() {
+    let links = linked("https://a.example", "https://b.example", "http://c.example");
+    let labels: Vec<&str> = links.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Website", "Source code", "Manual"]);
+  }
+
+  #[test]
+  fn a_page_named_twice_is_linked_once() {
+    let links = linked("https://a.example", "https://a.example", "");
+    assert_eq!(
+      links,
+      [("Website".to_owned(), "https://a.example".to_owned())]
+    );
+  }
+
+  #[test]
+  fn an_address_that_is_not_a_web_page_is_no_link() {
+    assert!(linked("file:///etc/passwd", "javascript:alert(1)", "/bin/sh").is_empty());
+  }
+
+  #[test]
+  fn a_package_without_addresses_has_no_links() {
+    assert!(linked("", "", "").is_empty());
+  }
+
   fn found(version: &str, installed: Option<&str>) -> SearchResult {
     SearchResult {
       id: "kick".into(),
@@ -2659,6 +2734,59 @@ mod tests {
     );
     assert!(!ui.get_loading());
     assert!(ui.get_status().contains("Cannot read what is installed"));
+  }
+
+  /// The links opened, with the details of a package that has two.
+  fn linking_window() -> (AppWindow, Rc<std::cell::RefCell<Vec<String>>>) {
+    let ui = window(960);
+    rows(&ui, 3);
+    ui.set_detail(detail(&PackageInfo {
+      homepage: Some("https://a.example".into()),
+      repository: Some("https://b.example".into()),
+      ..info_tagged(&[])
+    }));
+    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+    ui.on_open_link({
+      let opened = opened.clone();
+      move |url| opened.borrow_mut().push(url.to_string())
+    });
+    (ui, opened)
+  }
+
+  #[test]
+  fn o_opens_the_website_from_the_list_and_from_the_details() {
+    let (ui, opened) = linking_window();
+    send(&ui, Key::DownArrow);
+    send(&ui, "o");
+    send(&ui, Key::Return);
+    send(&ui, "o");
+    assert_eq!(*opened.borrow(), ["https://a.example", "https://a.example"]);
+  }
+
+  #[test]
+  fn o_in_the_search_field_is_a_letter() {
+    let (ui, opened) = linking_window();
+    send(&ui, "o");
+    assert!(opened.borrow().is_empty());
+    assert_eq!(ui.get_query(), "o");
+  }
+
+  #[test]
+  fn o_opens_the_website_during_a_job() {
+    let (ui, opened) = linking_window();
+    ui.set_job_running(true);
+    send(&ui, Key::DownArrow);
+    send(&ui, "o");
+    assert_eq!(opened.borrow().len(), 1);
+  }
+
+  #[test]
+  fn o_does_nothing_for_a_package_without_links() {
+    let (ui, opened) = linking_window();
+    ui.set_detail(detail(&info_tagged(&[])));
+    send(&ui, Key::DownArrow);
+    send(&ui, "o");
+    assert!(opened.borrow().is_empty());
   }
 
   #[test]

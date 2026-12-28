@@ -18,7 +18,8 @@ about.
 ### Added
 
 - The desktop app's Updates page says how many updates there are before it is
-  opened.
+  opened, and a package's website, source code and manual open in the browser
+  from its details (`o` for the first).
 
 ### Changed
 

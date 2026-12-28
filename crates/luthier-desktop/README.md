@@ -59,6 +59,7 @@ Everything can be done from the keyboard; the mouse is optional.
 | `u`, `Shift+U` | On Updates: upgrade the selected package; upgrade everything |
 | `Shift+A` | On Installed: remove what nothing needs (`autoremove`) |
 | `1` `2` `3` | In the details: tick CLAP, VST3, LV2 |
+| `o` | Open the package's website, or the first page it names, in the browser |
 | `Enter` / `y`, `Esc` / `n` | Confirm or cancel what is about to be done |
 | `j` `k`, `↑` `↓`, `PgUp` `PgDn` | In a confirmation or the list of keys: scroll what is longer than the window |
 | `Alt+C` `Alt+V` `Alt+L` `Alt+B` | Filter by CLAP, VST3, LV2, library |
@@ -122,6 +123,13 @@ The new version runs from the next start. A .deb or .rpm is upgraded by
 `luthier upgrade --self` in a terminal, where sudo can ask for a password,
 and takes the app along; one from Nix or built from source is left to what
 installed it.
+
+## Links
+
+A package's website, source code and manual open in the browser, from the
+buttons in its details. The addresses come from the package lists, so only
+`http` and `https` ones are offered: any other kind could open a file or start
+a program.
 
 ## Confirmations
 

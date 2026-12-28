@@ -34,6 +34,11 @@ export struct Fact {
     value: string,
 }
 
+export struct Link {
+    label: string,
+    url: string,
+}
+
 export struct Detail {
     id: string,
     name: string,
@@ -42,6 +47,7 @@ export struct Detail {
     licence: string,
     category: string,
     description: string,
+    links: [Link],
     fields: [Fact],
 }
 
@@ -354,6 +360,12 @@ export component AppWindow inherits Window {
     callback upgrade-requested(bool);
     callback autoremove-requested();
 
+    // Opens one of the details' links in the browser.
+    callback open-link(string);
+    public function browse(url: string) -> bool {
+        return Platform.open-url(url);
+    }
+
     callback filters-changed();
     callback ticks-changed();
     callback install-requested();
@@ -559,6 +571,12 @@ export component AppWindow inherits Window {
                     root.autoremove-requested();
                     return accept;
                 }
+            }
+            // Reading about it, which a job under way does not stop.
+            if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail
+                && event.text == "o" && root.detail.links.length > 0 {
+                root.open-link(root.detail.links[0].url);
+                return accept;
             }
             // Acting on the selected package, from the list or its details.
             if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail && !root.job-running {
@@ -1150,6 +1168,17 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
+                                    if root.has-detail && root.detail.links.length > 0: HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for link[index] in root.detail.links: ActionButton {
+                                            text: link.label;
+                                            key: index == 0 && !root.narrow ? "o" : "";
+                                            icon: root.narrow ? @image-url("") : Icons.external;
+                                            clicked => { root.open-link(link.url); }
+                                        }
+                                    }
+
                                     if root.has-detail && root.detail.fields.length > 0: Card {
                                         VerticalLayout {
                                             padding: 16px;
@@ -1549,6 +1578,7 @@ export component AppWindow inherits Window {
                                 { keys: "x  Delete", action: "Remove" },
                                 { keys: "u", action: "Upgrade, on Updates" },
                                 { keys: "1 2 3", action: "Tick CLAP, VST3, LV2" },
+                                { keys: "o", action: "Open its website" },
                                 { keys: "Enter y  Esc n", action: "Answer: yes, no" },
                             ];
                         }
