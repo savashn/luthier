@@ -3328,4 +3328,47 @@ mod tests {
     send(&ui, "b");
     assert_eq!(ui.get_query(), "b", "the keyboard stays in it");
   }
+
+  /// What a screen reader finds under `label`, which a release build of the
+  /// window cannot tell.
+  #[cfg(debug_assertions)]
+  fn named(ui: &AppWindow, label: &str) -> Vec<i_slint_backend_testing::ElementHandle> {
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, label).collect()
+  }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn a_choice_can_be_made_by_its_name() {
+    let (ui, changes) = choosing_a_category();
+    named(&ui, "effect")[0].invoke_accessible_default_action();
+    assert_eq!(ui.get_category_index(), 2);
+    assert_eq!(changes.get(), 1);
+  }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn a_page_in_the_sidebar_is_a_tab() {
+    use i_slint_backend_testing::AccessibleRole;
+    let ui = window(960);
+    let page = &named(&ui, "Installed")[0];
+    assert_eq!(page.accessible_role(), Some(AccessibleRole::Tab));
+    page.invoke_accessible_default_action();
+    assert_eq!(ui.get_page(), Page::Installed);
+  }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn updating_the_lists_from_the_sidebar_is_a_button() {
+    use i_slint_backend_testing::AccessibleRole;
+    let ui = window(960);
+    let refreshes = counter();
+    ui.on_refresh({
+      let refreshes = refreshes.clone();
+      move || refreshes.set(refreshes.get() + 1)
+    });
+    let button = &named(&ui, "Update lists")[0];
+    assert_eq!(button.accessible_role(), Some(AccessibleRole::Button));
+    button.invoke_accessible_default_action();
+    assert_eq!(refreshes.get(), 1);
+  }
 }

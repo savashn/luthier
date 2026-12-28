@@ -71,6 +71,7 @@ struct Hint {
     action: string,
 }
 
+// An entry of the sidebar: a page's, or what it can do besides.
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -83,10 +84,6 @@ component NavItem inherits Rectangle {
     height: 40px;
     border-radius: Theme.radius;
     background: root.active ? Theme.accent-soft : touch.has-hover ? Theme.hover : transparent;
-    accessible-role: tab;
-    accessible-label: root.count > 0 ? root.label + ", " + root.count : root.label;
-    accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
 
     if !root.compact: HorizontalLayout {
         padding-left: 11px;
@@ -132,6 +129,19 @@ component NavItem inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+}
+
+component PageTab inherits NavItem {
+    accessible-role: tab;
+    accessible-label: root.count > 0 ? root.label + ", " + root.count : root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+}
+
+component NavButton inherits NavItem {
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
 }
 
 component Row inherits Rectangle {
@@ -733,21 +743,21 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding: 6px;
                     spacing: 4px;
-                    NavItem {
+                    PageTab {
                         label: "Discover";
                         icon: Icons.search;
                         compact: true;
                         active: root.page == Page.search;
                         clicked => { root.switch-page(Page.search); }
                     }
-                    NavItem {
+                    PageTab {
                         label: "Installed";
                         icon: Icons.installed;
                         compact: true;
                         active: root.page == Page.installed;
                         clicked => { root.switch-page(Page.installed); }
                     }
-                    NavItem {
+                    PageTab {
                         label: "Updates";
                         icon: Icons.updates;
                         compact: true;
@@ -755,14 +765,14 @@ export component AppWindow inherits Window {
                         active: root.page == Page.updates;
                         clicked => { root.switch-page(Page.updates); }
                     }
-                    NavItem {
+                    PageTab {
                         label: "Settings";
                         icon: Icons.settings;
                         compact: true;
                         active: root.page == Page.settings;
                         clicked => { root.switch-page(Page.settings); }
                     }
-                    NavItem {
+                    NavButton {
                         label: "Update the package lists";
                         icon: Icons.refresh;
                         compact: true;
@@ -810,21 +820,21 @@ export component AppWindow inherits Window {
                                 source: Icons.logo;
                             }
                         }
-                        NavItem {
+                        PageTab {
                             label: "Discover";
                             icon: Icons.search;
                             compact: !root.roomy;
                             active: root.page == Page.search;
                             clicked => { root.switch-page(Page.search); }
                         }
-                        NavItem {
+                        PageTab {
                             label: "Installed";
                             icon: Icons.installed;
                             compact: !root.roomy;
                             active: root.page == Page.installed;
                             clicked => { root.switch-page(Page.installed); }
                         }
-                        NavItem {
+                        PageTab {
                             label: "Updates";
                             icon: Icons.updates;
                             compact: !root.roomy;
@@ -832,7 +842,7 @@ export component AppWindow inherits Window {
                             active: root.page == Page.updates;
                             clicked => { root.switch-page(Page.updates); }
                         }
-                        NavItem {
+                        PageTab {
                             label: "Settings";
                             icon: Icons.settings;
                             compact: !root.roomy;
@@ -840,13 +850,13 @@ export component AppWindow inherits Window {
                             clicked => { root.switch-page(Page.settings); }
                         }
                         Rectangle { vertical-stretch: 1; }
-                        if !sidebar.low: NavItem {
+                        if !sidebar.low: NavButton {
                             label: "Update lists";
                             icon: Icons.refresh;
                             compact: !root.roomy;
                             clicked => { root.refresh(); }
                         }
-                        if !sidebar.low: NavItem {
+                        if !sidebar.low: NavButton {
                             label: "Keyboard";
                             icon: Icons.keyboard;
                             compact: !root.roomy;

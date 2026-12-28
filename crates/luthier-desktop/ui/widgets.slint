@@ -321,6 +321,7 @@ export component Select inherits Rectangle {
                         accessible-role: list-item;
                         accessible-label: choice;
                         accessible-item-selected: index == root.current-index;
+                        accessible-action-default => { root.choose(index); }
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 8px;
