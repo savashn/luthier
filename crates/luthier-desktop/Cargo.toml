@@ -1,6 +1,6 @@
 [package]
 name = "luthier-desktop"
-description = "Prototype desktop front end for Luthier, on luthier-core's api"
+description = "Desktop front end for Luthier, on luthier-core's api"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

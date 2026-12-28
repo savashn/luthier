@@ -1,4 +1,4 @@
-# luthier-desktop (prototype)
+# luthier-desktop
 
 A desktop front end for Luthier, written with [Slint](https://slint.dev). It
 searches and filters the package lists, lists what is installed, shows a

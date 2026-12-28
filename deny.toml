@@ -61,7 +61,7 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-# The GUI prototype, and nothing else, is GPL-3.0: Slint is
+# The GUI, and nothing else, is GPL-3.0: Slint is
 # GPL-3.0-only (or under licences of its own, which are not SPDX), so the
 # `luthier-desktop` binary is distributed under GPL-3.0. The library crates it
 # calls stay LGPL-2.1-or-later, and their "or later" is what lets them combine

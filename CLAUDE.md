@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 756 tests (97 the GUI's), fully offline
+cargo test --workspace                     # 795 tests (134 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -69,7 +69,7 @@ real `~/.clap` and `~/.vst3`.
 | `luthier-core` | registry, resolver, download, archive, install, state, scan, `api::{Session, Storage}` | anything CLI-shaped |
 | `luthier` | `luthier` binary: clap args, rendering | **any business logic** |
 | `luthier-registry-tool` | `luthier-registry` binary: validator + authoring helpers | dependency on `luthier` |
-| `luthier-desktop` | `luthier-desktop` binary (prototype, Slint, GPL-3.0): window, keyboard map, a worker thread calling `api::Session` | business logic; dependency on `luthier`; being a default member |
+| `luthier-desktop` | `luthier-desktop` binary (Slint, GPL-3.0): window, keyboard map, a worker thread calling `api::Session` | business logic; dependency on `luthier`; being a default member |
 
 `docs/ARCHITECTURE.md` §"What each crate holds" lists every module and what it
 carries; this table is only the boundary rules.

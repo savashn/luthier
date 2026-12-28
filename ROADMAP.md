@@ -426,7 +426,7 @@ Then the Nix-facing work, in order of what unblocks what:
    the version written out, since reading `Cargo.toml` from a fetched source
    is import from derivation), in naming a maintainer, and in
    `passthru.updateScript`. It would be the command line alone, since the
-   desktop app is still a prototype. What holds it back is nixpkgs' own bar
+   desktop app is newer and still changing. What holds it back is nixpkgs' own bar
    for a new package (`pkgs/README.md`, *Quick Start to Adding a Package*):
    not "too immature", and users beyond its author, which a project's own
    submission is "often a sign" it lacks.
