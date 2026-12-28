@@ -1312,6 +1312,11 @@ export component AppWindow inherits Window {
                                         }
                                         for location in root.locations: VerticalLayout {
                                             spacing: 8px;
+                                            // What was typed is where it is
+                                            // now; one refused stays, to be
+                                            // corrected.
+                                            property <string> current: location.current;
+                                            changed current => { edit.text = ""; }
                                             Rectangle {
                                                 height: 1px;
                                                 background: Theme.line;

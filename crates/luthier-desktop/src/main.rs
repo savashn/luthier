@@ -658,6 +658,25 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo, dependency: bo
   }
 }
 
+/// Shows the locations in the rows already there, where they are the same
+/// ones: new rows would take with them what is being typed in one, and the
+/// keyboard, which would then reach nothing.
+fn show_locations(ui: &AppWindow, rows: Vec<LocationRow>) {
+  let shown = ui.get_locations();
+  let same = shown.row_count() == rows.len()
+    && shown
+      .iter()
+      .zip(&rows)
+      .all(|(shown, row)| shown.kind == row.kind);
+  if same {
+    for (index, row) in rows.into_iter().enumerate() {
+      shown.set_row_data(index, row);
+    }
+  } else {
+    ui.set_locations(ModelRc::from(Rc::new(VecModel::from(rows))));
+  }
+}
+
 /// Takes the details down: they are of a package no longer selected.
 fn drop_detail(ui: &AppWindow) {
   ui.set_has_detail(false);
@@ -781,7 +800,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
               available: location.available,
             })
             .collect();
-          ui.set_locations(ModelRc::from(Rc::new(VecModel::from(rows))));
+          show_locations(ui, rows);
         }
         Err(e) => set_status(ui, front, &format!("Cannot read the locations: {e}")),
       }
@@ -2996,5 +3015,63 @@ mod tests {
     let (ui, front) = scrolled_window();
     show_detail(&ui, &front, &long_package("kick"), false);
     assert_eq!(ui.get_detail_scroll(), -40.0);
+  }
+
+  /// The settings with one location, at `path`.
+  fn located(path: &str, change: Option<std::result::Result<(), String>>) -> Answer {
+    Answer::Settings {
+      locations: Ok(vec![luthier_core::api::LocationSummary {
+        kind: LocationKind::Cache,
+        paths: vec![path.into()],
+        configured: None,
+        available: true,
+      }]),
+      formats: Ok(None),
+      change,
+    }
+  }
+
+  /// The Settings page with `/new` typed in its first location, and what
+  /// Enter there has asked for so far.
+  fn typing_a_location() -> (AppWindow, Front, Rc<std::cell::RefCell<Vec<String>>>) {
+    let ui = window(960);
+    let front = front();
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    ui.on_set_location({
+      let asked = asked.clone();
+      move |_, path| asked.borrow_mut().push(path.to_string())
+    });
+    ctrl(&ui, "4");
+    apply(&ui, located("/old", None), &front);
+    click(&ui, 200.0, 415.0);
+    for key in ["/", "n", "e", "w"] {
+      send(&ui, key);
+    }
+    send(&ui, Key::Return);
+    assert_eq!(*asked.borrow(), ["/new"]);
+    (ui, front, asked)
+  }
+
+  #[test]
+  fn a_location_refused_leaves_what_was_typed_to_be_corrected() {
+    let (ui, front, asked) = typing_a_location();
+    apply(
+      &ui,
+      located("/old", Some(Err("/new is not a directory".into()))),
+      &front,
+    );
+    send(&ui, "s");
+    send(&ui, Key::Return);
+    assert_eq!(asked.borrow().last().unwrap(), "/news");
+  }
+
+  #[test]
+  fn a_location_set_clears_what_was_typed_and_keeps_the_keyboard() {
+    let (ui, front, asked) = typing_a_location();
+    apply(&ui, located("/new", Some(Ok(()))), &front);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send(&ui, "a");
+    send(&ui, Key::Return);
+    assert_eq!(asked.borrow().last().unwrap(), "a");
   }
 }
