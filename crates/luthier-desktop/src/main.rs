@@ -712,10 +712,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           };
           set_rows(ui, front, results.iter().map(search_row).collect(), &empty);
         }
-        Err(e) => {
-          set_rows(ui, front, Vec::new(), "");
-          set_status(ui, front, &format!("Search failed: {e}"));
-        }
+        Err(e) => page_failed(ui, front, &format!("Search failed: {e}")),
       }
     }
     Answer::Installed {
@@ -733,10 +730,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           results.iter().map(|p| installed_row(p, &listing)).collect(),
           "Nothing is installed yet.",
         ),
-        Err(e) => {
-          set_rows(ui, front, Vec::new(), "");
-          set_status(ui, front, &format!("Cannot read what is installed: {e}"));
-        }
+        Err(e) => page_failed(ui, front, &format!("Cannot read what is installed: {e}")),
       }
     }
     Answer::Outdated {
@@ -771,10 +765,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
             "Everything is up to date.",
           );
         }
-        Err(e) => {
-          set_rows(ui, front, Vec::new(), "");
-          set_status(ui, front, &format!("Cannot tell what is outdated: {e}"));
-        }
+        Err(e) => page_failed(ui, front, &format!("Cannot tell what is outdated: {e}")),
       }
     }
     Answer::Settings {
@@ -1080,9 +1071,18 @@ fn set_rows(ui: &AppWindow, front: &Front, rows: Vec<PackageRow>, empty: &str) {
     drop_detail(ui);
   }
   ui.set_loading(false);
+  ui.set_failed(false);
   ui.set_empty_text(empty.into());
   ui.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
   ui.invoke_rows_replaced();
+}
+
+/// Shows why the page has no rows where they would be: an empty page would
+/// read as nothing installed, or everything up to date.
+fn page_failed(ui: &AppWindow, front: &Front, reason: &str) {
+  set_rows(ui, front, Vec::new(), reason);
+  ui.set_failed(true);
+  set_status(ui, front, reason);
 }
 
 /// A format as it is written, from what core calls it.
@@ -3116,5 +3116,41 @@ mod tests {
   #[test]
   fn the_details_fit_the_narrowest_window() {
     assert!(crowded_details(320).get_detail_fits());
+  }
+
+  /// The Updates page after an answer that it could not be worked out.
+  fn failed_updates() -> (AppWindow, Front) {
+    let ui = window(960);
+    let front = front();
+    ui.set_page(Page::Updates);
+    let generation = Generations::next(&front.generations.list);
+    apply(
+      &ui,
+      Answer::Outdated {
+        generation,
+        results: Err(luthier_core::Error::Io {
+          operation: "read",
+          path: "state.json".into(),
+          source: std::io::Error::other("no"),
+        }),
+        listing: Listing::new(),
+      },
+      &front,
+    );
+    (ui, front)
+  }
+
+  #[test]
+  fn updates_that_cannot_be_told_are_not_shown_as_none() {
+    let (ui, _) = failed_updates();
+    assert!(ui.get_failed());
+    assert!(ui.get_empty_text().contains("Cannot tell what is outdated"));
+  }
+
+  #[test]
+  fn a_page_read_again_after_a_failure_is_no_longer_failed() {
+    let (ui, front) = failed_updates();
+    set_rows(&ui, &front, Vec::new(), "Everything is up to date.");
+    assert!(!ui.get_failed());
   }
 }

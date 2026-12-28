@@ -284,6 +284,8 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     // The rows of this page are on their way.
     in property <bool> loading;
+    // They could not be read; `empty-text` says why.
+    in property <bool> failed;
     // Packages Upgrade all would move, told on the Updates tab.
     in property <int> update-count;
     in property <string> empty-text;
@@ -1020,7 +1022,8 @@ export component AppWindow inherits Window {
                             if root.rows.length == 0: Nothing {
                                 x: 32px;
                                 width: parent.width - 64px;
-                                icon: root.page == Page.updates && !root.loading ? Icons.check
+                                icon: root.failed ? Icons.alert
+                                    : root.page == Page.updates && !root.loading ? Icons.check
                                     : root.page == Page.updates ? Icons.updates
                                     : root.page == Page.installed ? Icons.installed : Icons.search;
                                 text: !root.loading ? root.empty-text
