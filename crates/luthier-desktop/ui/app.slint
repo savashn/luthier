@@ -292,6 +292,7 @@ export component AppWindow inherits Window {
     in-out property <string> query;
     in-out property <Area> area: Area.search;
     in-out property <bool> help-open;
+    in-out property <length> help-scroll;
 
     // Filters. A format box unticked everywhere keeps every format; index 0
     // of each list is "all".
@@ -514,8 +515,13 @@ export component AppWindow inherits Window {
             detail-view.visible-height - detail-view.content-height));
     }
 
+    function open-help() {
+        root.help-scroll = 0;
+        root.help-open = true;
+    }
+
     function scroll-help(by: length) {
-        help-view.content-y = min(0px, max(help-view.content-y - by,
+        root.help-scroll = min(0px, max(root.help-scroll - by,
             help-view.visible-height - help-view.content-height));
     }
 
@@ -619,9 +625,9 @@ export component AppWindow inherits Window {
                 } else if event.text == Key.UpArrow || event.text == "k" {
                     root.scroll-help(-40px);
                 } else if event.text == Key.PageDown {
-                    root.scroll-help(help-view.visible-height - 40px);
+                    root.scroll-help(max(40px, help-view.visible-height - 40px));
                 } else if event.text == Key.PageUp {
-                    root.scroll-help(-(help-view.visible-height - 40px));
+                    root.scroll-help(-max(40px, help-view.visible-height - 40px));
                 }
                 return accept;
             }
@@ -642,7 +648,7 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if event.text == Key.F1 {
-                root.help-open = true;
+                root.open-help();
                 return accept;
             }
             if event.text == Key.F5 {
@@ -694,7 +700,7 @@ export component AppWindow inherits Window {
                     }
                     return accept;
                 }
-                if event.text == "?" { root.help-open = true; return accept; }
+                if event.text == "?" { root.open-help(); return accept; }
                 return reject;
             }
 
@@ -709,7 +715,7 @@ export component AppWindow inherits Window {
             if event.text == Key.PageUp { root.scroll-detail(-(detail-view.visible-height - 40px)); return accept; }
             if event.text == Key.Home || event.text == "g" { detail-view.content-y = 0; return accept; }
             if event.text == "/" { root.switch-page(Page.search); return accept; }
-            if event.text == "?" { root.help-open = true; return accept; }
+            if event.text == "?" { root.open-help(); return accept; }
             return reject;
         }
 
@@ -844,7 +850,7 @@ export component AppWindow inherits Window {
                             label: "Keyboard";
                             icon: Icons.keyboard;
                             compact: !root.roomy;
-                            clicked => { root.help-open = true; }
+                            clicked => { root.open-help(); }
                         }
                     }
                 }
@@ -1596,6 +1602,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 help-view := ScrollView {
+                    content-y <=> root.help-scroll;
                     preferred-height: help-body.preferred-height;
                     help-body := GridLayout {
                         padding: 24px;

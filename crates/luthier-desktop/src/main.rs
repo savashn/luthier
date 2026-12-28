@@ -3202,4 +3202,60 @@ mod tests {
     let planned: Vec<Request> = jobs_receiver.try_iter().collect();
     assert!(matches!(planned.as_slice(), [Request::Plan { .. }]));
   }
+
+  /// The list of keys, in a window too low for it.
+  fn low_help() -> AppWindow {
+    let ui = window(960);
+    ui.window().set_size(PhysicalSize::new(960, 320));
+    send(&ui, Key::F1);
+    ui
+  }
+
+  #[test]
+  fn the_list_of_keys_scrolls_with_the_keys() {
+    let ui = low_help();
+    send(&ui, "j");
+    send(&ui, Key::DownArrow);
+    assert_eq!(ui.get_help_scroll(), -80.0);
+    send(&ui, "k");
+    send(&ui, Key::UpArrow);
+    assert_eq!(ui.get_help_scroll(), 0.0);
+  }
+
+  #[test]
+  fn the_list_of_keys_stops_at_its_top() {
+    let ui = low_help();
+    send(&ui, "k");
+    send(&ui, Key::PageUp);
+    assert_eq!(ui.get_help_scroll(), 0.0);
+  }
+
+  #[test]
+  fn the_list_of_keys_stops_at_its_end() {
+    let ui = low_help();
+    for _ in 0..50 {
+      send(&ui, Key::PageDown);
+    }
+    let end = ui.get_help_scroll();
+    assert!(end < -80.0, "{end}");
+    send(&ui, "j");
+    assert_eq!(ui.get_help_scroll(), end);
+  }
+
+  #[test]
+  fn the_list_of_keys_opens_at_its_top_again() {
+    let ui = low_help();
+    send(&ui, "j");
+    send(&ui, Key::Escape);
+    send(&ui, Key::F1);
+    assert_eq!(ui.get_help_scroll(), 0.0);
+  }
+
+  #[test]
+  fn a_list_of_keys_that_fits_does_not_scroll() {
+    let ui = window(960);
+    send(&ui, Key::F1);
+    send(&ui, "j");
+    assert_eq!(ui.get_help_scroll(), 0.0);
+  }
 }
