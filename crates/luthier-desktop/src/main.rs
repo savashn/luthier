@@ -3153,4 +3153,21 @@ mod tests {
     set_rows(&ui, &front, Vec::new(), "Everything is up to date.");
     assert!(!ui.get_failed());
   }
+
+  #[test]
+  fn a_low_window_keeps_every_page_in_the_sidebar() {
+    let ui = window(960);
+    ui.window().set_size(PhysicalSize::new(960, 240));
+    click(&ui, 32.0, 164.0);
+    assert_eq!(ui.get_page(), Page::Settings);
+  }
+
+  #[test]
+  fn the_lowest_window_that_holds_the_whole_sidebar_shows_it() {
+    let ui = window(960);
+    // The sidebar's 340, the status line's 34 and the line between.
+    ui.window().set_size(PhysicalSize::new(960, 375));
+    click(&ui, 32.0, 308.0);
+    assert!(ui.get_help_open(), "the list of keys is its last");
+  }
 }

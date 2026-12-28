@@ -768,13 +768,23 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
 
-                if !root.narrow: Rectangle {
+                if !root.narrow: sidebar := Rectangle {
+                    // Too low for everything: the pages stay, and what has a
+                    // key of its own goes.
+                    property <bool> low: self.height < 340px;
                     width: root.roomy ? 208px : 64px;
                     background: Theme.frame;
+                    clip: true;
                     VerticalLayout {
+                        // Placed by hand, so that a low window is not made
+                        // higher than it is, which pushes the status line out.
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
                         padding: 12px;
                         spacing: 4px;
-                        HorizontalLayout {
+                        if !sidebar.low: HorizontalLayout {
                             height: 48px;
                             padding-left: root.roomy ? 8px : 0px;
                             padding-bottom: 12px;
@@ -824,13 +834,13 @@ export component AppWindow inherits Window {
                             clicked => { root.switch-page(Page.settings); }
                         }
                         Rectangle { vertical-stretch: 1; }
-                        NavItem {
+                        if !sidebar.low: NavItem {
                             label: "Update lists";
                             icon: Icons.refresh;
                             compact: !root.roomy;
                             clicked => { root.refresh(); }
                         }
-                        NavItem {
+                        if !sidebar.low: NavItem {
                             label: "Keyboard";
                             icon: Icons.keyboard;
                             compact: !root.roomy;
