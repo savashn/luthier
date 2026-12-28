@@ -758,17 +758,20 @@ export component AppWindow inherits Window {
                             height: 48px;
                             padding-left: root.roomy ? 8px : 0px;
                             padding-bottom: 12px;
-                            spacing: 10px;
                             alignment: root.roomy ? start : center;
-                            Icon {
+                            // The name where it fits, its L where only the
+                            // icons do.
+                            if root.roomy: Icon {
+                                width: 96px;
+                                height: 39px;
+                                source: Icons.wordmark;
+                                accessible-role: image;
+                                accessible-label: "Luthier";
+                            }
+                            if !root.roomy: Icon {
                                 width: 26px;
                                 height: 36px;
                                 source: Icons.logo;
-                            }
-                            if root.roomy: Label {
-                                text: "Luthier";
-                                font-size: 18px;
-                                font-weight: 700;
                             }
                         }
                         NavItem {
