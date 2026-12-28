@@ -3430,4 +3430,14 @@ mod tests {
     show_detail(&ui, &front(), &long_package("package-3"), false);
     assert_eq!(ui.get_area(), Area::List);
   }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn a_package_installed_older_shows_the_latest_version_too() {
+    let ui = window(960);
+    let row = search_row(&found("1.1.0", Some("1.0.0")));
+    set_rows(&ui, &front(), vec![row], "");
+    assert_eq!(named(&ui, "Installed 1.0.0").len(), 1);
+    assert_eq!(named(&ui, "1.1.0").len(), 1);
+  }
 }

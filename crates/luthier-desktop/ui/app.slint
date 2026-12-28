@@ -197,7 +197,8 @@ component Row inherits Rectangle {
             alignment: center;
             spacing: 3px;
             horizontal-stretch: 0;
-            if root.package.standing == Standing.none || root.package.standing == Standing.pinned: Text {
+            // An update's row has both of its versions already.
+            if root.package.standing != Standing.update: Text {
                 text: root.package.version;
                 font-size: 12px;
                 horizontal-alignment: right;
