@@ -3371,4 +3371,63 @@ mod tests {
     button.invoke_accessible_default_action();
     assert_eq!(refreshes.get(), 1);
   }
+
+  /// A narrow window with three packages and the details of the first.
+  fn narrow_list() -> (AppWindow, Front) {
+    let ui = window(400);
+    let front = front();
+    rows(&ui, 3);
+    show_detail(&ui, &front, &long_package("package-0"), false);
+    (ui, front)
+  }
+
+  /// Clicks a row of `narrow_list`.
+  fn click_row(ui: &AppWindow, index: u8) {
+    click(ui, 200.0, 254.0 + 64.0 * f32::from(index));
+    assert_eq!(ui.get_current(), i32::from(index));
+  }
+
+  #[test]
+  fn a_click_in_a_narrow_window_opens_the_details_it_has() {
+    let (ui, _) = narrow_list();
+    click_row(&ui, 0);
+    assert_eq!(ui.get_area(), Area::Detail);
+  }
+
+  #[test]
+  fn a_click_in_a_narrow_window_opens_the_details_once_they_arrive() {
+    let (ui, front) = narrow_list();
+    click_row(&ui, 1);
+    assert_eq!(ui.get_area(), Area::List, "not another package's");
+    show_detail(&ui, &front, &long_package("package-1"), false);
+    assert_eq!(ui.get_area(), Area::Detail);
+  }
+
+  #[test]
+  fn details_that_arrive_after_moving_on_from_a_click_do_not_open() {
+    let (ui, front) = narrow_list();
+    click_row(&ui, 1);
+    send(&ui, "j");
+    show_detail(&ui, &front, &long_package("package-2"), false);
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn details_that_cannot_be_read_do_not_open_after_a_click() {
+    let (ui, front) = narrow_list();
+    click_row(&ui, 1);
+    drop_detail(&ui);
+    show_detail(&ui, &front, &long_package("package-1"), false);
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn a_click_in_a_wide_window_leaves_the_keyboard_in_the_list() {
+    let ui = window(960);
+    rows(&ui, 10);
+    show_detail(&ui, &front(), &long_package("package-0"), false);
+    click(&ui, 300.0, 400.0);
+    show_detail(&ui, &front(), &long_package("package-3"), false);
+    assert_eq!(ui.get_area(), Area::List);
+  }
 }
