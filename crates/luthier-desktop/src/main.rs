@@ -1136,10 +1136,12 @@ fn location_title(kind: LocationKind) -> &'static str {
 
 fn search_row(result: &SearchResult) -> PackageRow {
   let (badge, standing) = match (&result.installed, &result.version) {
-    (Some(installed), Some(latest)) if installed != latest => {
-      (format!("Installed {installed}"), Standing::Installed)
+    // The latest version stands beside it; one that differs is said, and so
+    // is one with no release left to stand there.
+    (Some(installed), Some(latest)) if installed == latest => {
+      ("Installed".to_owned(), Standing::Installed)
     }
-    (Some(_), _) => ("Installed".to_owned(), Standing::Installed),
+    (Some(installed), _) => (format!("Installed {installed}"), Standing::Installed),
     (None, _) => (format_names(&result.formats, " · "), Standing::None),
   };
   PackageRow {
@@ -3828,5 +3830,15 @@ mod tests {
       spelled_out("https://a.example", "https://a.example", "").len(),
       1
     );
+  }
+
+  #[test]
+  fn an_installed_package_with_no_release_left_says_which_version_it_is() {
+    let row = search_row(&SearchResult {
+      version: None,
+      ..found("", Some("1.2.3"))
+    });
+    assert_eq!(row.badge, "Installed 1.2.3");
+    assert_eq!(row.version, "");
   }
 }
