@@ -57,10 +57,12 @@ export global Scrolled {
     in-out property <int> left;
 }
 
-// Lies over what has the keyboard, for as long as it has it.
+// Lies over what has the keyboard, for as long as it has it. What reaches
+// `beyond` it on each side is not part of it: it is out of sight before that.
 export component KeyboardSpot inherits Rectangle {
-    property <bool> in-view: self.absolute-position.y + self.height > Scrolled.top
-        && self.absolute-position.y < Scrolled.bottom;
+    in property <length> beyond;
+    property <bool> in-view: self.absolute-position.y + self.height - self.beyond > Scrolled.top
+        && self.absolute-position.y + self.beyond < Scrolled.bottom;
     changed in-view => {
         if !self.in-view { Scrolled.left += 1; }
     }
@@ -68,6 +70,7 @@ export component KeyboardSpot inherits Rectangle {
 
 // Where the keyboard is, among the controls Tab walks.
 export component FocusRing inherits KeyboardSpot {
+    beyond: 3px;
     border-radius: Theme.radius + 3px;
     border-width: 2px;
     border-color: Theme.accent;

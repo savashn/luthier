@@ -4199,4 +4199,21 @@ mod tests {
     apply(&ui, Answer::Ready, &front);
     assert_eq!(asked.try_iter().count(), 1);
   }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn the_keys_still_work_after_a_button_is_scrolled_just_out_of_view() {
+    let (ui, _) = scrolled_window();
+    send(&ui, Key::Home);
+    send(&ui, Key::Tab);
+    let end = {
+      let button = &named(&ui, "Install")[0];
+      button.absolute_position().y + button.size().height
+    };
+    // One pixel past the button, which its focus ring reaches over.
+    wheel(&ui, -(end + 1.0));
+    assert_eq!(ui.get_detail_scroll(), -(end + 1.0));
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+  }
 }
