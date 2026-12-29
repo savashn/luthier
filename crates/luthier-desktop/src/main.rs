@@ -128,16 +128,19 @@ enum Pending {
 /// What the window needs to ask and to judge answers, shared with the
 /// closures that deliver them.
 ///
-/// Six workers, not one: a package's details, and finding what can be
-/// upgraded, may need documents fetched from the network, with retries, and
-/// an install takes as long as its download; none may hold back the list the
-/// user is typing into. Nor may what nobody asked for, counting updates and
+/// Seven workers, not one: a package's details, and finding what can be
+/// upgraded, may need documents fetched from the network, with retries, as a
+/// refresh fetches the lists, and an install takes as long as its download;
+/// none may hold back the list the user is typing into. The look at the lists
+/// when the window opens does: it gives up after one try, and the first list
+/// is read from what it fetched. Nor may what nobody asked for, counting updates and
 /// looking for a newer Luthier, hold back what somebody did, nor the second,
 /// which waits on GitHub, the first.
 #[derive(Clone)]
 struct Front {
   generations: Arc<Generations>,
   lists: Sender<Request>,
+  refreshes: Sender<Request>,
   updates: Sender<Request>,
   details: Sender<Request>,
   jobs: Sender<Request>,
@@ -159,6 +162,7 @@ struct Front {
 impl Front {
   fn send(&self, request: Request) {
     let worker = match request {
+      Request::Refresh { .. } => &self.refreshes,
       Request::Outdated { .. } => &self.updates,
       Request::Info { .. } | Request::Image { .. } => &self.details,
       Request::CountUpdates => &self.background,
@@ -227,6 +231,7 @@ fn main() -> Result<(), slint::PlatformError> {
   let ui = AppWindow::new()?;
   slint::set_xdg_app_id(APP_ID)?;
   let (lists, list_receiver) = channel::<Request>();
+  let (refreshes, refresh_receiver) = channel::<Request>();
   let (updates, update_receiver) = channel::<Request>();
   let (details, detail_receiver) = channel::<Request>();
   let (jobs, job_receiver) = channel::<Request>();
@@ -240,6 +245,7 @@ fn main() -> Result<(), slint::PlatformError> {
   let front = Front {
     generations: Arc::new(Generations::default()),
     lists,
+    refreshes,
     updates,
     details,
     jobs,
@@ -258,6 +264,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
   for receiver in [
     list_receiver,
+    refresh_receiver,
     update_receiver,
     detail_receiver,
     job_receiver,
@@ -2063,6 +2070,7 @@ mod tests {
     Front {
       generations: Arc::default(),
       lists: channel().0,
+      refreshes: channel().0,
       updates: channel().0,
       details: channel().0,
       jobs: channel().0,
@@ -4601,5 +4609,23 @@ mod tests {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     send(&ui, "b");
     assert_eq!(ui.get_query(), "ab");
+  }
+
+  #[test]
+  fn refreshing_the_lists_does_not_hold_back_a_search() {
+    let ui = window(960);
+    let (lists, listed) = channel();
+    let (refreshes, refreshed) = channel();
+    let front = Front {
+      lists,
+      refreshes,
+      ..front()
+    };
+    refresh(&front);
+    request_page(&ui, &front);
+    let listed: Vec<Request> = listed.try_iter().collect();
+    assert!(matches!(listed.as_slice(), [Request::Search { .. }]));
+    let refreshed: Vec<Request> = refreshed.try_iter().collect();
+    assert!(matches!(refreshed.as_slice(), [Request::Refresh { .. }]));
   }
 }

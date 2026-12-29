@@ -91,7 +91,8 @@ without one text takes no room. `nix/desktop.nix` gives its sandbox both.
   the environment the app was started from: the Nix package and the AppImage
   add libraries to the app's that a browser must not load.
 - `src/worker.rs` runs luthier-core on threads of its own, each with a tokio
-  runtime, so the window never waits on it, nor a search on a download. Each
+  runtime, so the window never waits on it, nor a search on a download; only
+  the look at the lists when the window opens comes before the first list. Each
   request builds a fresh `Session`, because a session is one command: it
   keeps the index it read, and a window stays open for hours. Requests that queue while one runs are
   collapsed to the newest of each kind, and the window drops any answer that
