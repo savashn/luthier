@@ -10,35 +10,66 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
 /// What `LD_LIBRARY_PATH` was before a wrapper added to it, empty for unset.
 /// `nix/desktop.nix` and `packaging/appimage-AppRun` set it.
 const ORIGINAL_LIBRARY_PATH: &str = "LUTHIER_LD_LIBRARY_PATH";
 
-/// What opens an address in the browser the user chose, in the order tried.
-const OPENERS: [&[&str]; 4] = [
-  &["xdg-open"],
-  &["gio", "open"],
-  &["kde-open"],
-  &["x-www-browser"],
+/// A program that opens an address in the browser the user chose.
+struct Opener {
+  command: &'static [&'static str],
+  failure: Failure,
+}
+
+/// Which exit codes of an opener say that it opened nothing.
+#[derive(Debug, Clone, Copy)]
+enum Failure {
+  /// These; any other may be the browser's own, long after.
+  Codes(&'static [i32]),
+  /// Any but success: it hands the address over and ends.
+  AnyError,
+  /// None: it is the browser itself.
+  Untold,
+}
+
+/// The openers, in the order tried.
+const OPENERS: [Opener; 4] = [
+  Opener {
+    command: &["xdg-open"],
+    // It found no browser, or opening failed.
+    failure: Failure::Codes(&[3, 4]),
+  },
+  Opener {
+    command: &["gio", "open"],
+    failure: Failure::AnyError,
+  },
+  Opener {
+    command: &["kde-open"],
+    failure: Failure::AnyError,
+  },
+  Opener {
+    command: &["x-www-browser"],
+    failure: Failure::Untold,
+  },
 ];
 
 /// Opens `url` with the first of the openers that is installed. `failed` is
 /// called, from another thread, when it ran and says it could not.
 pub fn open(url: &str, failed: impl FnOnce() + Send + 'static) -> io::Result<()> {
   let original = std::env::var_os(ORIGINAL_LIBRARY_PATH);
-  let mut child = first_started(
-    OPENERS
-      .iter()
-      .map(|opener| command(opener, url, original.as_deref())),
-  )?;
+  let (mut child, failure) = first_started(OPENERS.iter().map(|opener| {
+    (
+      command(opener.command, url, original.as_deref()),
+      opener.failure,
+    )
+  }))?;
   // It may be the browser itself, open for hours: waited for so that it does
   // not stay behind as a zombie, and never by the window.
   std::thread::Builder::new()
     .name("browser".into())
     .spawn(move || {
-      if child.wait().is_ok_and(could_not_open) {
+      if child.wait().is_ok_and(|status| failure.is(status)) {
         failed();
       }
     })?;
@@ -67,12 +98,15 @@ fn command(opener: &[&str], url: &str, original: Option<&OsStr>) -> Command {
   command
 }
 
-/// Starts the first of `commands` whose program there is.
-fn first_started(commands: impl Iterator<Item = Command>) -> io::Result<std::process::Child> {
-  for mut command in commands {
+/// Starts the first of `commands` whose program there is, and says which exit
+/// codes of it are a failure.
+fn first_started(
+  commands: impl Iterator<Item = (Command, Failure)>,
+) -> io::Result<(Child, Failure)> {
+  for (mut command, failure) in commands {
     match command.spawn() {
       Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-      started => return started,
+      started => return started.map(|child| (child, failure)),
     }
   }
   Err(io::Error::new(
@@ -81,10 +115,16 @@ fn first_started(commands: impl Iterator<Item = Command>) -> io::Result<std::pro
   ))
 }
 
-/// Whether `status` is xdg-open saying that it found no browser (3) or that
-/// opening failed (4). Any other may be the browser's own, long after.
-fn could_not_open(status: ExitStatus) -> bool {
-  matches!(status.code(), Some(3 | 4))
+impl Failure {
+  /// Whether `status` says that nothing was opened. One that was killed says
+  /// nothing.
+  fn is(self, status: ExitStatus) -> bool {
+    match (self, status.code()) {
+      (Self::Codes(codes), Some(code)) => codes.contains(&code),
+      (Self::AnyError, Some(code)) => code != 0,
+      _ => false,
+    }
+  }
 }
 
 #[cfg(test)]
@@ -139,22 +179,58 @@ mod tests {
 
   #[test]
   fn an_opener_that_is_not_installed_is_passed_over() {
-    let commands = ["luthier-no-such-opener", "true"].map(Command::new);
-    let mut child = first_started(commands.into_iter()).unwrap();
+    let commands = [
+      ("luthier-no-such-opener", Failure::Untold),
+      ("true", Failure::AnyError),
+    ]
+    .map(|(program, failure)| (Command::new(program), failure));
+    let (mut child, failure) = first_started(commands.into_iter()).unwrap();
+    assert!(
+      matches!(failure, Failure::AnyError),
+      "of the one that started"
+    );
     assert!(child.wait().unwrap().success());
   }
 
   #[test]
   fn no_opener_at_all_is_an_error_that_says_so() {
-    let error = first_started([Command::new("luthier-no-such-opener")].into_iter()).unwrap_err();
+    let error =
+      first_started([(Command::new("luthier-no-such-opener"), Failure::AnyError)].into_iter())
+        .unwrap_err();
     assert!(error.to_string().contains("xdg-open"), "{error}");
   }
 
+  /// Whether `program` ending with `code` is told as a failure.
+  fn told(program: &str, code: i32) -> bool {
+    let opener = OPENERS
+      .iter()
+      .find(|opener| opener.command[0] == program)
+      .unwrap();
+    opener.failure.is(ExitStatus::from_raw(code << 8))
+  }
+
   #[test]
-  fn only_an_openers_own_failures_are_told() {
-    let exited = |code: i32| could_not_open(ExitStatus::from_raw(code << 8));
-    assert!(exited(3) && exited(4));
-    assert!(!exited(0) && !exited(1));
-    assert!(!could_not_open(ExitStatus::from_raw(15)), "it was killed");
+  fn only_xdg_opens_own_failures_are_told() {
+    assert!(told("xdg-open", 3) && told("xdg-open", 4));
+    assert!(!told("xdg-open", 0) && !told("xdg-open", 1));
+  }
+
+  #[test]
+  fn any_error_of_an_opener_that_only_hands_over_is_told() {
+    for program in ["gio", "kde-open"] {
+      assert!(told(program, 1) && told(program, 2), "{program}");
+      assert!(!told(program, 0), "{program}");
+    }
+  }
+
+  #[test]
+  fn how_the_browser_itself_ended_is_not_told() {
+    assert!(!told("x-www-browser", 0) && !told("x-www-browser", 1));
+  }
+
+  #[test]
+  fn an_opener_that_was_killed_is_not_told() {
+    let killed = ExitStatus::from_raw(15);
+    assert!(OPENERS.iter().all(|opener| !opener.failure.is(killed)));
   }
 }
