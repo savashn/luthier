@@ -3655,4 +3655,59 @@ mod tests {
     send(&ui, "o");
     assert_eq!(*opened.borrow(), ["https://c.example"]);
   }
+
+  /// The testing backend, with a text selected somewhere for a middle click
+  /// to paste, which it has none of.
+  #[cfg(debug_assertions)]
+  struct WithSelection(i_slint_backend_testing::TestingBackend);
+
+  #[cfg(debug_assertions)]
+  impl slint::platform::Platform for WithSelection {
+    fn create_window_adapter(
+      &self,
+    ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+      self.0.create_window_adapter()
+    }
+
+    fn duration_since_start(&self) -> Duration {
+      self.0.duration_since_start()
+    }
+
+    fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
+      Some("PASTED".into())
+    }
+  }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn a_middle_click_pastes_nothing_into_a_value() {
+    use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+    use slint::platform::PointerEventButton;
+    slint::platform::set_platform(Box::new(WithSelection(TestingBackend::new(
+      TestingBackendOptions {
+        mock_time: true,
+        ..Default::default()
+      },
+    ))))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(PhysicalSize::new(960, 640));
+    ui.show().unwrap();
+    rows(&ui, 3);
+    show_detail(&ui, &front(), &long_package("kick"), false);
+    let position = slint::LogicalPosition::new(650.0, 260.0);
+    let button = PointerEventButton::Middle;
+    for event in [
+      WindowEvent::PointerMoved { position },
+      WindowEvent::PointerPressed { position, button },
+      WindowEvent::PointerReleased { position, button },
+    ] {
+      ui.window().dispatch_event(event);
+    }
+    assert_eq!(ui.get_area(), Area::Detail, "the click reached the value");
+    let shown: Vec<SharedString> = ElementHandle::find_by_element_id(&ui, "AppWindow::value")
+      .filter_map(|value| value.accessible_value())
+      .collect();
+    assert_eq!(shown[0], "1.0.0");
+  }
 }

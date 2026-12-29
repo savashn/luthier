@@ -1318,6 +1318,9 @@ export component AppWindow inherits Window {
                                                     value := TextInput {
                                                         text: field.value;
                                                         read-only: true;
+                                                        // A middle click pastes
+                                                        // even so (Slint 1.18).
+                                                        edited => { self.text = field.value; }
                                                         single-line: false;
                                                         font-size: 13px;
                                                         color: Theme.text;
