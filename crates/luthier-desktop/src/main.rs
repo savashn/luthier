@@ -702,10 +702,17 @@ fn clear_page(ui: &AppWindow, front: &Front) {
 /// package, so the lists can be browsed without knowing a name.
 fn request_page(ui: &AppWindow, front: &Front) {
   if let Ok(mut rows) = front.rows.lock() {
+    // Only Discover is narrowed; another page lists the same whatever they
+    // are set to.
+    let (query, filter) = if ui.get_page() == Page::Search {
+      (ui.get_query().trim().to_owned(), filter(ui))
+    } else {
+      Default::default()
+    };
     rows.asked = Some(Asked {
       page: ui.get_page(),
-      query: ui.get_query().trim().to_owned(),
-      filter: filter(ui),
+      query,
+      filter,
     });
   }
   let generation = Generations::next(&front.generations.list);
@@ -4687,5 +4694,28 @@ mod tests {
     };
     apply(&ui, answer, &front);
     assert!(!ui.get_has_picture());
+  }
+
+  #[test]
+  fn a_filter_leaves_the_place_in_a_list_it_does_not_apply_to() {
+    let ui = window(960);
+    let front = front();
+    ui.set_page(Page::Installed);
+    request_page(&ui, &front);
+    front.rows_arrived();
+    ui.set_filter_clap(true);
+    request_page(&ui, &front);
+    assert!(front.rows_arrived(), "the same page, read again");
+  }
+
+  #[test]
+  fn a_filter_makes_another_list_of_discover() {
+    let ui = window(960);
+    let front = front();
+    request_page(&ui, &front);
+    front.rows_arrived();
+    ui.set_filter_clap(true);
+    request_page(&ui, &front);
+    assert!(!front.rows_arrived());
   }
 }
