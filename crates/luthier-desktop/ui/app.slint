@@ -594,6 +594,24 @@ export component AppWindow inherits Window {
         root.ticks-changed();
     }
 
+    // The button that upgrades Luthier goes once it did, and the keyboard with
+    // it: no key would reach the window then, Ctrl+Q included.
+    property <bool> upgrade-focused;
+    changed luthier-upgradable => {
+        if !root.luthier-upgradable && root.upgrade-focused {
+            root.upgrade-focused = false;
+            if root.page == Page.settings {
+                settings-scope.focus();
+            } else if root.area == Area.detail {
+                detail-scope.focus();
+            } else if root.area == Area.list {
+                list-scope.focus();
+            } else {
+                search.take-focus();
+            }
+        }
+    }
+
     // What has the keyboard was scrolled out of sight.
     property <int> scrolled-away: Scrolled.left;
     changed scrolled-away => {
@@ -1528,6 +1546,7 @@ export component AppWindow inherits Window {
                         emphasis: Emphasis.primary;
                         enabled: !root.job-running;
                         clicked => { root.luthier-upgrade-requested(); }
+                        changed has-focus => { root.upgrade-focused = self.has-focus; }
                     }
                 }
             }

@@ -85,6 +85,7 @@ export component ActionButton inherits Rectangle {
     in property <image> icon;
     in property <Emphasis> emphasis;
     in property <bool> enabled: true;
+    out property <bool> has-focus: focus.has-focus;
     callback clicked;
 
     property <bool> filled: root.emphasis != Emphasis.plain;

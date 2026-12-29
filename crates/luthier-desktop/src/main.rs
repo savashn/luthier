@@ -4559,4 +4559,47 @@ mod tests {
     send(&ui, Key::Return);
     assert_eq!(ui.get_query(), "ab");
   }
+
+  /// Settings, with the keyboard on the button that upgrades Luthier.
+  fn on_the_upgrade_button() -> AppWindow {
+    let ui = window(960);
+    let asked = counter();
+    ui.on_luthier_upgrade_requested({
+      let asked = asked.clone();
+      move || asked.set(asked.get() + 1)
+    });
+    ctrl(&ui, "4");
+    ui.set_luthier_notice("Luthier 9 is out".into());
+    ui.set_luthier_upgradable(true);
+    for _ in 0..20 {
+      send(&ui, Key::Tab);
+      send(&ui, Key::Return);
+      if asked.get() > 0 {
+        return ui;
+      }
+    }
+    panic!("Tab never reached the button");
+  }
+
+  #[test]
+  fn the_keys_still_work_once_luthier_is_upgraded_from_its_button() {
+    let ui = on_the_upgrade_button();
+    ui.set_job_running(true);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    apply(&ui, Answer::LuthierUpgraded(Ok("9.0.0".into())), &front());
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+  }
+
+  #[test]
+  fn a_search_being_typed_goes_on_once_luthier_is_upgraded() {
+    let ui = window(960);
+    ui.set_luthier_upgradable(true);
+    send(&ui, "a");
+    apply(&ui, Answer::LuthierUpgraded(Ok("9.0.0".into())), &front());
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send(&ui, "b");
+    assert_eq!(ui.get_query(), "ab");
+  }
 }
