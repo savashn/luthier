@@ -90,10 +90,10 @@ without one text takes no room. `nix/desktop.nix` gives its sandbox both.
 - `src/browser.rs` opens a page with `xdg-open`, or what stands in for it, in
   the environment the app was started from: the Nix package and the AppImage
   add libraries to the app's that a browser must not load.
-- `src/worker.rs` runs luthier-core on a thread of its own with a tokio
-  runtime, so the window never waits on it. Each request builds a fresh
-  `Session`, because a session is one command: it keeps the index it read,
-  and a window stays open for hours. Requests that queue while one runs are
+- `src/worker.rs` runs luthier-core on threads of its own, each with a tokio
+  runtime, so the window never waits on it, nor a search on a download. Each
+  request builds a fresh `Session`, because a session is one command: it
+  keeps the index it read, and a window stays open for hours. Requests that queue while one runs are
   collapsed to the newest of each kind, and the window drops any answer that
   is older than what it last asked for.
 
@@ -112,8 +112,8 @@ LGPL-2.1-or-later; their "or later" is what lets them combine with it.
 - **Installed**: what is installed; `Shift+A` removes what nothing needs.
 - **Updates**: what `luthier outdated` lists; `u` upgrades one, `Shift+U` all.
   The number on its tab is how many `Shift+U` would move, so a pinned package
-  is listed and not counted. It is counted when the window opens, when new
-  package lists arrive and after each job.
+  is listed and not counted. It is counted once the package lists were looked
+  at when the window opens, after each refresh of them and after each job.
 - **Settings**: where each part lives (cache, libraries, plugins, or one
   format alone), and the formats installed when none is chosen. A form: `Tab`
   moves between fields, `Enter` in a path sets it.
@@ -134,7 +134,8 @@ installed it.
 A package's website, source code and manual open in the browser, from the
 buttons in its details. The addresses come from the package lists, so only
 `http` and `https` ones are offered: any other kind could open a file or start
-a program.
+a program. The details also spell every address out, those of another kind
+included, to read or copy.
 
 ## Confirmations
 
