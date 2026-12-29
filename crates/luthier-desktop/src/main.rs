@@ -97,6 +97,17 @@ struct Selected {
   dependency: bool,
 }
 
+impl Selected {
+  /// Whether the formats to choose from are those of `other`, and so a
+  /// choice made among them still stands.
+  fn offers_the_same(&self, other: &Self) -> bool {
+    self.offered == other.offered
+      && self.installed == other.installed
+      && self.shown == other.shown
+      && self.is_installed == other.is_installed
+  }
+}
+
 /// What a confirmation shows, run once confirmed.
 #[derive(Debug, Clone)]
 enum Pending {
@@ -711,15 +722,18 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo, dependency: bo
   ui.set_offers_clap(selected.offered.contains(&Format::Clap));
   ui.set_offers_vst3(selected.offered.contains(&Format::Vst3));
   ui.set_offers_lv2(selected.offered.contains(&Format::Lv2));
-  // Ticked: what installing it with nothing chosen would do.
-  let ticks = &selected.shown;
-  ui.set_tick_clap(ticks.contains(&Format::Clap));
-  ui.set_tick_vst3(ticks.contains(&Format::Vst3));
-  ui.set_tick_lv2(ticks.contains(&Format::Lv2));
-  ui.set_ticks_differ(false);
+  let other = !ui.get_has_detail() || ui.get_detail().id != info.id.as_str();
+  // Ticked: what installing it with nothing chosen would do. Read again as
+  // it was, after a refresh or a job, it keeps what the user ticked since.
+  if other || !selected.offers_the_same(&front.selected()) {
+    let ticks = &selected.shown;
+    ui.set_tick_clap(ticks.contains(&Format::Clap));
+    ui.set_tick_vst3(ticks.contains(&Format::Vst3));
+    ui.set_tick_lv2(ticks.contains(&Format::Lv2));
+    ui.set_ticks_differ(false);
+  }
   ui.set_detail_installed(selected.is_installed);
   ui.set_detail_dependency(selected.dependency);
-  let other = !ui.get_has_detail() || ui.get_detail().id != info.id.as_str();
   ui.set_detail(detail(info));
   ui.set_has_detail(true);
   ui.invoke_detail_replaced(other);
@@ -4300,5 +4314,65 @@ mod tests {
     assert!(!selected_in_view(&ui));
     list(&ui, &front, &many);
     assert!(!selected_in_view(&ui));
+  }
+
+  /// `id`, offered as CLAP and LV2 and installed in `installed`.
+  fn offered(id: &str, installed: &[&str]) -> PackageInfo {
+    let shown = if installed.is_empty() {
+      ids(&["clap", "lv2"])
+    } else {
+      ids(installed)
+    };
+    PackageInfo {
+      id: id.into(),
+      formats: ids(&["clap", "lv2"]),
+      installed_version: (!installed.is_empty()).then(|| "1.0.0".into()),
+      installed_formats: ids(installed),
+      shown_formats: shown,
+      ..info_tagged(&[])
+    }
+  }
+
+  /// The details of `kick`, not installed, with LV2 unticked.
+  fn unticking_in_the_details() -> (AppWindow, Front) {
+    let ui = window(960);
+    let front = front();
+    rows(&ui, 3);
+    ui.set_has_detail(false);
+    show_detail(&ui, &front, &offered("kick", &[]), false);
+    assert!(ui.get_tick_clap() && ui.get_tick_lv2());
+    ui.set_tick_lv2(false);
+    (ui, front)
+  }
+
+  #[test]
+  fn a_format_unticked_in_the_details_stays_so_when_they_are_read_again() {
+    let (ui, front) = unticking_in_the_details();
+    show_detail(&ui, &front, &offered("kick", &[]), false);
+    assert!(ui.get_tick_clap() && !ui.get_tick_lv2());
+  }
+
+  #[test]
+  fn a_format_ticked_still_differs_when_the_details_are_read_again() {
+    let (ui, front) = unticking_in_the_details();
+    show_detail(&ui, &front, &offered("kick", &["clap"]), false);
+    ui.set_tick_lv2(true);
+    ui.set_ticks_differ(true);
+    show_detail(&ui, &front, &offered("kick", &["clap"]), false);
+    assert!(ui.get_ticks_differ(), "the button still says Apply formats");
+  }
+
+  #[test]
+  fn the_details_tick_what_is_installed_once_that_changes() {
+    let (ui, front) = unticking_in_the_details();
+    show_detail(&ui, &front, &offered("kick", &["lv2"]), false);
+    assert!(!ui.get_tick_clap() && ui.get_tick_lv2());
+  }
+
+  #[test]
+  fn the_details_of_another_package_tick_its_own_formats() {
+    let (ui, front) = unticking_in_the_details();
+    show_detail(&ui, &front, &offered("snare", &[]), false);
+    assert!(ui.get_tick_lv2());
   }
 }

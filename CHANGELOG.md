@@ -41,7 +41,8 @@ about.
   an install, an upgrade or a refresh ends. It went back to its first row,
   and the details to another package.
 - On the desktop app's Settings page, formats ticked and not yet saved stay so
-  when a location is changed or a job ends.
+  when a location is changed or a job ends, and in a package's details those
+  ticked and not yet installed when a refresh or another job does.
 - In the desktop app a click on an empty part of the window no longer stops
   what is being typed in the search field, and a confirmation is no longer
   covered by a filter's list of choices left open, which took its answer.
