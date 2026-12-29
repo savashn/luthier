@@ -36,9 +36,13 @@ pub struct Options {
 #[derive(Debug)]
 pub enum Request {
   /// The automatic refresh a CLI command runs first, once at start-up.
-  Startup,
+  Startup {
+    generation: u64,
+  },
   /// `luthier update`.
-  Refresh,
+  Refresh {
+    generation: u64,
+  },
   Search {
     generation: u64,
     query: String,
@@ -210,9 +214,14 @@ pub enum Answer {
     warnings: Vec<String>,
   },
   /// The lists were looked at when the window opened, and are as they were.
-  Ready,
+  Ready {
+    generation: u64,
+  },
   /// A refresh finished; what the window shows may have changed.
-  Refreshed(String),
+  Refreshed {
+    generation: u64,
+    status: String,
+  },
   Plan {
     generation: u64,
     action: Action,
@@ -284,8 +293,9 @@ fn run(options: Options, receiver: Receiver<Request>, deliver: impl Fn(Answer) +
 
 #[derive(Default)]
 struct Batch {
-  startup: bool,
-  refresh: bool,
+  /// The generation asked for, as in `refresh`.
+  startup: Option<u64>,
+  refresh: Option<u64>,
   newer_luthier: bool,
   count_updates: bool,
   list: Option<Request>,
@@ -299,8 +309,8 @@ struct Batch {
 impl Batch {
   fn add(&mut self, request: Request) {
     match request {
-      Request::Startup => self.startup = true,
-      Request::Refresh => self.refresh = true,
+      Request::Startup { generation } => self.startup = Some(generation),
+      Request::Refresh { generation } => self.refresh = Some(generation),
       Request::Search { .. } | Request::Installed { .. } | Request::Outdated { .. } => {
         self.list = Some(request)
       }
@@ -317,12 +327,16 @@ impl Batch {
   }
 
   async fn run(self, options: &Options, deliver: &(impl Fn(Answer) + Sync)) {
-    if self.startup {
-      deliver(startup(options).await);
+    if let Some(generation) = self.startup {
+      deliver(match startup(options).await {
+        Some(status) => Answer::Refreshed { generation, status },
+        None => Answer::Ready { generation },
+      });
     }
-    if self.refresh {
+    if let Some(generation) = self.refresh {
       deliver(Answer::Status("Updating the package lists…".into()));
-      deliver(refresh(options).await);
+      let status = refresh(options).await;
+      deliver(Answer::Refreshed { generation, status });
     }
     match self.list {
       Some(Request::Search {
@@ -983,10 +997,12 @@ fn session(options: &Options) -> Result<Session> {
   )
 }
 
-async fn startup(options: &Options) -> Answer {
+/// What came of the refresh that is due, or `None` where the lists are as
+/// they were.
+async fn startup(options: &Options) -> Option<String> {
   let session = match session(options) {
     Ok(session) => session,
-    Err(e) => return Answer::Refreshed(format!("cannot open Luthier's data: {e}")),
+    Err(e) => return Some(format!("cannot open Luthier's data: {e}")),
   };
   let outcomes = session.refresh_due().await;
   let failed: Vec<String> = outcomes
@@ -994,21 +1010,22 @@ async fn startup(options: &Options) -> Answer {
     .filter_map(|o| o.failure.as_ref().map(|f| format!("{}: {f}", o.registry)))
     .collect();
   if !failed.is_empty() {
-    return Answer::Refreshed(format!(
+    return Some(format!(
       "Could not update the package lists ({}); showing what is on disk",
       failed.join("; ")
     ));
   }
   if outcomes.iter().any(|o| o.updated) {
-    return Answer::Refreshed("Package lists updated".into());
+    return Some("Package lists updated".into());
   }
-  Answer::Ready
+  None
 }
 
-async fn refresh(options: &Options) -> Answer {
+/// Fetches the lists, and says what came of it.
+async fn refresh(options: &Options) -> String {
   let session = match session(options) {
     Ok(session) => session,
-    Err(e) => return Answer::Refreshed(format!("cannot open Luthier's data: {e}")),
+    Err(e) => return format!("cannot open Luthier's data: {e}"),
   };
   match session.refresh().await {
     Ok(outcomes) => {
@@ -1020,9 +1037,9 @@ async fn refresh(options: &Options) -> Answer {
           None => format!("{}: up to date", o.registry),
         })
         .collect();
-      Answer::Refreshed(parts.join("   "))
+      parts.join("   ")
     }
-    Err(e) => Answer::Refreshed(format!("Update failed: {e}")),
+    Err(e) => format!("Update failed: {e}"),
   }
 }
 
@@ -1069,6 +1086,7 @@ mod tests {
   //! repository under a scratch root, offline: what the window would show.
 
   use super::*;
+  use std::sync::Mutex;
   use std::sync::mpsc::channel;
   use std::time::Duration;
 
@@ -1997,5 +2015,41 @@ mod tests {
       kind: LocationKind::Cache,
       path: None,
     }));
+  }
+
+  #[test]
+  fn refreshes_that_queued_up_are_one_answered_as_the_last() {
+    let root = tempfile::tempdir().unwrap();
+    let mut batch = Batch::default();
+    batch.add(Request::Refresh { generation: 1 });
+    batch.add(Request::Refresh { generation: 2 });
+    let answers = Mutex::new(Vec::new());
+    let deliver = |answer| answers.lock().unwrap().push(answer);
+    tokio::runtime::Runtime::new()
+      .unwrap()
+      .block_on(batch.run(&options(root.path()), &deliver));
+    let refreshed: Vec<u64> = answers
+      .into_inner()
+      .unwrap()
+      .iter()
+      .filter_map(|answer| match answer {
+        Answer::Refreshed { generation, .. } => Some(*generation),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(refreshed, [2]);
+  }
+
+  #[test]
+  fn looking_at_the_lists_at_the_start_is_answered_as_it_was_asked() {
+    let root = tempfile::tempdir().unwrap();
+    let answers = ask(
+      options(root.path()),
+      vec![Request::Startup { generation: 7 }],
+    );
+    assert!(answers.iter().any(|answer| matches!(
+      answer,
+      Answer::Ready { generation: 7 } | Answer::Refreshed { generation: 7, .. }
+    )));
   }
 }

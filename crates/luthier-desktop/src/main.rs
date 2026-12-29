@@ -53,6 +53,8 @@ struct Generations {
   list: AtomicU64,
   info: AtomicU64,
   plan: AtomicU64,
+  /// Looking at the lists when the window opens, and refreshing them.
+  refresh: AtomicU64,
 }
 
 impl Generations {
@@ -145,18 +147,15 @@ struct Front {
   /// The page was opened since the formats of the Settings page were ticked
   /// as they are saved.
   ticks_due: Arc<AtomicBool>,
-  /// The lists are being looked at or fetched. Finding updates waits for it:
-  /// its worker would read the ones about to be replaced.
-  refreshing: Arc<AtomicBool>,
+  /// The newest generation of `refresh` answered. The worker makes one of
+  /// those that queue up, so counting the answers would wait for ever.
+  refreshed: Arc<AtomicU64>,
   /// Shown beside the status, so a window reading a scratch root says so.
   location: Arc<str>,
 }
 
 impl Front {
   fn send(&self, request: Request) {
-    if matches!(request, Request::Startup | Request::Refresh) {
-      self.refreshing.store(true, Ordering::SeqCst);
-    }
     let worker = match request {
       Request::Outdated { .. } => &self.updates,
       Request::Info { .. } | Request::Image { .. } => &self.details,
@@ -168,6 +167,25 @@ impl Front {
       _ => &self.lists,
     };
     let _ = worker.send(request);
+  }
+
+  /// Whether the lists are being looked at or fetched. Finding updates waits
+  /// for the last refresh asked for: its worker would read the lists about to
+  /// be replaced.
+  fn refreshing(&self) -> bool {
+    !Generations::is_current(
+      &self.generations.refresh,
+      self.refreshed.load(Ordering::SeqCst),
+    )
+  }
+
+  /// Notes that `generation` of the refreshes ended, and counts the updates
+  /// unless another is still to.
+  fn refresh_ended(&self, generation: u64) {
+    self.refreshed.fetch_max(generation, Ordering::SeqCst);
+    if !self.refreshing() {
+      self.send(Request::CountUpdates);
+    }
   }
 
   fn selected(&self) -> Selected {
@@ -226,7 +244,7 @@ fn main() -> Result<(), slint::PlatformError> {
     pending: Arc::default(),
     rows: Arc::default(),
     ticks_due: Arc::default(),
-    refreshing: Arc::default(),
+    refreshed: Arc::default(),
     location: match &args.root {
       Some(root) => format!("reading {}", root.display()).into(),
       None => "".into(),
@@ -464,7 +482,9 @@ fn main() -> Result<(), slint::PlatformError> {
       if let Some(ui) = weak.upgrade() {
         ui.set_busy(true);
       }
-      front.send(Request::Refresh);
+      front.send(Request::Refresh {
+        generation: Generations::next(&front.generations.refresh),
+      });
     }
   });
   ui.on_luthier_upgrade_requested({
@@ -494,7 +514,9 @@ fn main() -> Result<(), slint::PlatformError> {
 fn start(ui: &AppWindow, front: &Front) {
   ui.set_busy(true);
   set_status(ui, front, "Checking the package lists…");
-  front.send(Request::Startup);
+  front.send(Request::Startup {
+    generation: Generations::next(&front.generations.refresh),
+  });
   // Once a start, as `luthier update` asks once a run.
   front.send(Request::NewerLuthier);
   ui.set_loading(true);
@@ -682,7 +704,7 @@ fn request_page(ui: &AppWindow, front: &Front) {
     }),
     Page::Installed => front.send(Request::Installed { generation }),
     // Asked for again when the refresh ends.
-    Page::Updates if front.refreshing.load(Ordering::SeqCst) => {}
+    Page::Updates if front.refreshing() => {}
     Page::Updates => front.send(Request::Outdated { generation }),
     Page::Settings => front.send(Request::Settings),
   }
@@ -782,21 +804,19 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       ui.set_busy(false);
       set_status(ui, front, &status);
     }
-    Answer::Ready => {
+    Answer::Ready { generation } => {
       ui.set_busy(false);
       set_status(ui, front, "Ready");
-      front.refreshing.store(false, Ordering::SeqCst);
+      front.refresh_ended(generation);
       if ui.get_page() == Page::Updates {
         request_page(ui, front);
       }
-      front.send(Request::CountUpdates);
     }
-    Answer::Refreshed(status) => {
+    Answer::Refreshed { generation, status } => {
       ui.set_busy(false);
-      front.refreshing.store(false, Ordering::SeqCst);
       set_status(ui, front, &status);
+      front.refresh_ended(generation);
       request_page(ui, front);
-      front.send(Request::CountUpdates);
     }
     Answer::Search {
       generation,
@@ -2045,7 +2065,7 @@ mod tests {
       pending: Arc::default(),
       rows: Arc::default(),
       ticks_due: Arc::default(),
-      refreshing: Arc::default(),
+      refreshed: Arc::default(),
       location: "".into(),
     }
   }
@@ -4157,12 +4177,12 @@ mod tests {
 
   #[test]
   fn updates_are_counted_once_the_lists_are_found_up_to_date() {
-    assert_eq!(counts_after(Answer::Ready), 1);
+    assert_eq!(counts_after(Answer::Ready { generation: 1 }), 1);
   }
 
   #[test]
   fn updates_are_counted_once_the_lists_are_refreshed() {
-    assert_eq!(counts_after(Answer::Refreshed("Updated".into())), 1);
+    assert_eq!(counts_after(refreshed(1)), 1);
   }
 
   /// The Updates page, and what it asks of the worker that finds updates.
@@ -4191,7 +4211,7 @@ mod tests {
   #[test]
   fn updates_are_not_looked_for_in_lists_being_refreshed() {
     let (ui, front, asked) = finding_updates();
-    front.send(Request::Refresh);
+    refresh(&front);
     request_page(&ui, &front);
     assert_eq!(asked.try_iter().count(), 0);
   }
@@ -4199,18 +4219,18 @@ mod tests {
   #[test]
   fn updates_are_looked_for_once_a_refresh_ends() {
     let (ui, front, asked) = finding_updates();
-    front.send(Request::Refresh);
+    let generation = refresh(&front);
     request_page(&ui, &front);
-    apply(&ui, Answer::Refreshed("Updated".into()), &front);
+    apply(&ui, refreshed(generation), &front);
     assert_eq!(asked.try_iter().count(), 1);
   }
 
   #[test]
   fn updates_are_looked_for_once_the_lists_are_found_up_to_date() {
     let (ui, front, asked) = finding_updates();
-    front.send(Request::Startup);
+    let generation = refresh(&front);
     request_page(&ui, &front);
-    apply(&ui, Answer::Ready, &front);
+    apply(&ui, Answer::Ready { generation }, &front);
     assert_eq!(asked.try_iter().count(), 1);
   }
 
@@ -4442,5 +4462,46 @@ mod tests {
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     send(&ui, Key::Return);
     assert_eq!(quits.get(), 1);
+  }
+
+  /// Asks for the lists as the refresh button does.
+  fn refresh(front: &Front) -> u64 {
+    let generation = Generations::next(&front.generations.refresh);
+    front.send(Request::Refresh { generation });
+    generation
+  }
+
+  fn refreshed(generation: u64) -> Answer {
+    Answer::Refreshed {
+      generation,
+      status: "Updated".into(),
+    }
+  }
+
+  #[test]
+  fn updates_wait_for_the_last_of_two_refreshes() {
+    let (ui, front, asked) = finding_updates();
+    let first = refresh(&front);
+    let second = refresh(&front);
+    apply(&ui, refreshed(first), &front);
+    assert_eq!(asked.try_iter().count(), 0, "the second still runs");
+    apply(&ui, refreshed(second), &front);
+    assert_eq!(asked.try_iter().count(), 1);
+  }
+
+  #[test]
+  fn updates_are_counted_after_the_last_of_two_refreshes() {
+    let (ui, front, asked) = started();
+    let second = refresh(&front);
+    let counts = || {
+      asked
+        .try_iter()
+        .filter(|request| matches!(request, Request::CountUpdates))
+        .count()
+    };
+    apply(&ui, Answer::Ready { generation: 1 }, &front);
+    assert_eq!(counts(), 0, "the second still runs");
+    apply(&ui, refreshed(second), &front);
+    assert_eq!(counts(), 1);
   }
 }
