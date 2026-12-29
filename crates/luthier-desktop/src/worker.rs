@@ -1,9 +1,10 @@
-//! The thread that talks to luthier-core.
+//! The threads that talk to luthier-core.
 //!
 //! The UI thread never touches a `Session`: reading an index or fetching a
-//! document takes long enough to freeze a window. Requests go to one worker
-//! thread with its own tokio runtime, and answers come back through
-//! [`slint::invoke_from_event_loop`].
+//! document takes long enough to freeze a window. Each worker is a thread
+//! with its own tokio runtime and takes the requests of its kind, one batch
+//! after another (`Front::send` in `main.rs` says which goes where); answers
+//! come back through [`slint::invoke_from_event_loop`].
 //!
 //! Every request builds a fresh `Session`. A session is one command in
 //! luthier-core's design — it memoises the index and the detection scans, and

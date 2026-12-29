@@ -69,7 +69,7 @@ real `~/.clap` and `~/.vst3`.
 | `luthier-core` | registry, resolver, download, archive, install, state, scan, `api::{Session, Storage}` | anything CLI-shaped |
 | `luthier` | `luthier` binary: clap args, rendering | **any business logic** |
 | `luthier-registry-tool` | `luthier-registry` binary: validator + authoring helpers | dependency on `luthier` |
-| `luthier-desktop` | `luthier-desktop` binary (Slint, GPL-3.0): window, keyboard map, a worker thread calling `api::Session` | business logic; dependency on `luthier`; being a default member |
+| `luthier-desktop` | `luthier-desktop` binary (Slint, GPL-3.0): window, keyboard map, worker threads calling `api::Session` | business logic; dependency on `luthier`; being a default member |
 
 `docs/ARCHITECTURE.md` §"What each crate holds" lists every module and what it
 carries; this table is only the boundary rules.
