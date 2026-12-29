@@ -483,8 +483,10 @@ export component AppWindow inherits Window {
     }
 
     // A list of choices opens. The details are about to be of other packages,
-    // and new ones would take the keyboard from it.
+    // and new ones would take the keyboard from it, as would those a click
+    // on a row is still to open.
     function leave-detail() {
+        root.opening = false;
         if root.area == Area.detail {
             root.focus-list();
         }
@@ -528,6 +530,8 @@ export component AppWindow inherits Window {
     }
 
     function filters-touched() {
+        // The user is back in the list; a row clicked before does not open.
+        root.opening = false;
         root.filters-changed();
     }
 

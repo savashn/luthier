@@ -3607,4 +3607,28 @@ mod tests {
     shift(&ui, Key::DownArrow);
     assert_eq!(ui.get_detail_scroll(), scrolled);
   }
+
+  #[test]
+  fn choices_opened_after_a_click_keep_the_keyboard_from_its_details() {
+    let (ui, front) = narrow_list();
+    let labels = ["All categories", "instrument", "effect"].map(SharedString::from);
+    ui.set_categories(ModelRc::from(Rc::new(VecModel::from(labels.to_vec()))));
+    click_row(&ui, 1);
+    click(&ui, 60.0, 173.0);
+    show_detail(&ui, &front, &long_package("package-1"), false);
+    assert_eq!(ui.get_area(), Area::List);
+    send(&ui, "j");
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_category_index(), 1);
+  }
+
+  #[test]
+  fn details_that_arrive_after_a_filter_is_changed_do_not_open() {
+    let (ui, front) = narrow_list();
+    click_row(&ui, 1);
+    click(&ui, 40.0, 133.0);
+    assert!(ui.get_filter_clap());
+    show_detail(&ui, &front, &long_package("package-1"), false);
+    assert_eq!(ui.get_area(), Area::List);
+  }
 }
