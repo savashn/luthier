@@ -4254,4 +4254,51 @@ mod tests {
     list(&ui, &front, &[]);
     assert_eq!(ui.get_area(), Area::List);
   }
+
+  /// Whether the row selected is among those the list has built, which are
+  /// the ones in view.
+  #[cfg(debug_assertions)]
+  fn selected_in_view(ui: &AppWindow) -> bool {
+    named(ui, "Kick")
+      .iter()
+      .any(|row| row.accessible_item_selected() == Some(true))
+  }
+
+  /// Fifty packages, and the same after ten that sort before them.
+  #[cfg(debug_assertions)]
+  fn many_then_more() -> (Vec<String>, Vec<String>) {
+    let many: Vec<String> = (0..50).map(|i| format!("package-{i}")).collect();
+    let more = (0..10).map(|i| format!("a-{i}")).chain(many.clone());
+    (many, more.collect())
+  }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn a_row_in_view_stays_so_when_packages_are_listed_before_it() {
+    let ui = window(960);
+    let front = front();
+    let (many, more) = many_then_more();
+    list(&ui, &front, &many);
+    send(&ui, Key::DownArrow);
+    list(&ui, &front, &more);
+    assert_eq!(ui.get_current(), 10);
+    assert!(selected_in_view(&ui));
+  }
+
+  #[cfg(debug_assertions)]
+  #[test]
+  fn a_list_scrolled_away_from_its_selection_stays_there_when_read_again() {
+    let ui = window(960);
+    let front = front();
+    let (many, _) = many_then_more();
+    list(&ui, &front, &many);
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+      position: slint::LogicalPosition::new(200.0, 400.0),
+      delta_x: 0.0,
+      delta_y: -1500.0,
+    });
+    assert!(!selected_in_view(&ui));
+    list(&ui, &front, &many);
+    assert!(!selected_in_view(&ui));
+  }
 }

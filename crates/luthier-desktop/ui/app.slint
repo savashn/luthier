@@ -452,10 +452,17 @@ export component AppWindow inherits Window {
     // Called when the page was read again: `at` is the row selected before, or
     // with `same` false the one now in the place of a package that is gone.
     public function rows-read-again(at: int, same: bool) {
+        let in-view = (root.current + 1) * root.row-height > -list.content-y
+            && root.current * root.row-height < -list.content-y + list.visible-height;
         list.content-y = min(0px, max(list.content-y,
             list.visible-height - root.rows.length * root.row-height));
         if same {
             root.current = at;
+            // Rows that came or went before it moved it; scrolled away from
+            // it, the list stays there.
+            if in-view {
+                root.scroll-to-current();
+            }
             root.current-changed(at);
         } else {
             // The details open in the list's place were its.
@@ -466,17 +473,21 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Keeps the selected row in view: scrolling is the list's job, the
+    // keyboard only says which row.
+    function scroll-to-current() {
+        if root.current * root.row-height < -list.content-y {
+            list.content-y = -(root.current * root.row-height);
+        } else if (root.current + 1) * root.row-height > -list.content-y + list.visible-height {
+            list.content-y = -((root.current + 1) * root.row-height - list.visible-height);
+        }
+    }
+
     function select(index: int) {
         root.opening = false;
         if root.rows.length > 0 {
             root.current = max(0, min(index, root.rows.length - 1));
-            // Keep the selected row in view: scrolling is the list's job,
-            // the keyboard only says which row.
-            if root.current * root.row-height < -list.content-y {
-                list.content-y = -(root.current * root.row-height);
-            } else if (root.current + 1) * root.row-height > -list.content-y + list.visible-height {
-                list.content-y = -((root.current + 1) * root.row-height - list.visible-height);
-            }
+            root.scroll-to-current();
             root.current-changed(root.current);
         }
     }
