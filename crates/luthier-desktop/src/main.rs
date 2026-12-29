@@ -773,8 +773,11 @@ fn show_detail(ui: &AppWindow, front: &Front, info: &PackageInfo, dependency: bo
   ui.set_has_detail(true);
   ui.invoke_detail_replaced(other);
   // The picture comes after the details, and belongs to them: an answer
-  // for a package the user has moved past is dropped with them.
-  ui.set_has_picture(false);
+  // for a package the user has moved past is dropped with them. Read again,
+  // they keep it until it comes anew, or they would jump up and down.
+  if other || info.image.is_none() {
+    ui.set_has_picture(false);
+  }
   if info.image.is_some() {
     front.send(Request::Image {
       generation: front.generations.info.load(Ordering::SeqCst),
@@ -1083,9 +1086,10 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       if !Generations::is_current(&front.generations.info, generation) {
         return;
       }
-      if let Some(picture) = path.and_then(|path| slint::Image::load_from_path(&path).ok()) {
+      let picture = path.and_then(|path| slint::Image::load_from_path(&path).ok());
+      ui.set_has_picture(picture.is_some());
+      if let Some(picture) = picture {
         ui.set_picture(picture);
-        ui.set_has_picture(true);
       }
     }
     Answer::Progress { label, done, total } => match total {
@@ -4627,5 +4631,61 @@ mod tests {
     assert!(matches!(listed.as_slice(), [Request::Search { .. }]));
     let refreshed: Vec<Request> = refreshed.try_iter().collect();
     assert!(matches!(refreshed.as_slice(), [Request::Refresh { .. }]));
+  }
+
+  /// Details of a package with a picture, which is shown.
+  fn pictured() -> (AppWindow, Front, PackageInfo) {
+    let ui = window(960);
+    let front = front();
+    let info = PackageInfo {
+      image: Some("https://example.org/kick.png".into()),
+      ..offered("kick", &[])
+    };
+    ui.set_has_detail(false);
+    show_detail(&ui, &front, &info, false);
+    assert!(!ui.get_has_picture(), "it is still to come");
+    ui.set_has_picture(true);
+    (ui, front, info)
+  }
+
+  #[test]
+  fn a_picture_stays_while_its_details_are_read_again() {
+    let (ui, front, info) = pictured();
+    show_detail(&ui, &front, &info, false);
+    assert!(ui.get_has_picture());
+  }
+
+  #[test]
+  fn a_picture_goes_with_the_details_of_its_package() {
+    let (ui, front, info) = pictured();
+    let other = PackageInfo {
+      id: "snare".into(),
+      ..info
+    };
+    show_detail(&ui, &front, &other, false);
+    assert!(!ui.get_has_picture());
+  }
+
+  #[test]
+  fn a_picture_its_package_no_longer_has_goes() {
+    let (ui, front, info) = pictured();
+    let without = PackageInfo {
+      image: None,
+      ..info
+    };
+    show_detail(&ui, &front, &without, false);
+    assert!(!ui.get_has_picture());
+  }
+
+  #[test]
+  fn a_picture_that_cannot_be_had_any_more_goes() {
+    let (ui, front, _) = pictured();
+    let generation = front.generations.info.load(Ordering::SeqCst);
+    let answer = Answer::Image {
+      generation,
+      path: None,
+    };
+    apply(&ui, answer, &front);
+    assert!(!ui.get_has_picture());
   }
 }
