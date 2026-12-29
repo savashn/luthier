@@ -46,6 +46,12 @@ about.
   what is being typed in the search field, and a confirmation is no longer
   covered by a filter's list of choices left open, which took its answer.
 
+### Security
+
+- The desktop app's zbus is 5.19.1, which fixes RUSTSEC-2026-0724: one
+  message from any program on the same D-Bus could cut the app off from it.
+  The command line does not use zbus.
+
 ## [0.10.0] — 2026-12-21
 
 ### Added
