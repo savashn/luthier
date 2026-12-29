@@ -462,16 +462,20 @@ fn main() -> Result<(), slint::PlatformError> {
     let _ = slint::quit_event_loop();
   });
 
+  start(&ui, &front);
+  ui.run()
+}
+
+/// Asks for what the window opens with. The updates are counted once the
+/// lists were looked at, not from ones about to be refreshed.
+fn start(ui: &AppWindow, front: &Front) {
   ui.set_busy(true);
-  set_status(&ui, &front, "Checking the package lists…");
+  set_status(ui, front, "Checking the package lists…");
   front.send(Request::Startup);
   // Once a start, as `luthier update` asks once a run.
   front.send(Request::NewerLuthier);
-  front.send(Request::CountUpdates);
   ui.set_loading(true);
-  request_page(&ui, &front);
-
-  ui.run()
+  request_page(ui, front);
 }
 
 /// Runs what the confirmation showed: the job its plan came with.
@@ -749,6 +753,11 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Status(status) => {
       ui.set_busy(false);
       set_status(ui, front, &status);
+    }
+    Answer::Ready => {
+      ui.set_busy(false);
+      set_status(ui, front, "Ready");
+      front.send(Request::CountUpdates);
     }
     Answer::Refreshed(status) => {
       ui.set_busy(false);
@@ -4079,5 +4088,45 @@ mod tests {
     clear_page(&ui, &front);
     apply(&ui, settings_with(false, None), &front);
     assert!(ui.get_pref_lv2());
+  }
+
+  /// A window just started, and what it asks in the background.
+  fn started() -> (AppWindow, Front, std::sync::mpsc::Receiver<Request>) {
+    let ui = window(960);
+    let (background, asked) = channel();
+    let front = Front {
+      background,
+      ..front()
+    };
+    start(&ui, &front);
+    (ui, front, asked)
+  }
+
+  #[test]
+  fn updates_are_not_counted_from_lists_still_to_be_refreshed() {
+    let (_, _, asked) = started();
+    let asked: Vec<Request> = asked.try_iter().collect();
+    assert!(matches!(asked.as_slice(), [Request::NewerLuthier]));
+  }
+
+  /// How often the updates are counted once the lists were looked at, with
+  /// `answer` as what came of it.
+  fn counts_after(answer: Answer) -> usize {
+    let (ui, front, asked) = started();
+    apply(&ui, answer, &front);
+    asked
+      .try_iter()
+      .filter(|request| matches!(request, Request::CountUpdates))
+      .count()
+  }
+
+  #[test]
+  fn updates_are_counted_once_the_lists_are_found_up_to_date() {
+    assert_eq!(counts_after(Answer::Ready), 1);
+  }
+
+  #[test]
+  fn updates_are_counted_once_the_lists_are_refreshed() {
+    assert_eq!(counts_after(Answer::Refreshed("Updated".into())), 1);
   }
 }

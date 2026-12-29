@@ -209,6 +209,8 @@ pub enum Answer {
     dependency: bool,
     warnings: Vec<String>,
   },
+  /// The lists were looked at when the window opened, and are as they were.
+  Ready,
   /// A refresh finished; what the window shows may have changed.
   Refreshed(String),
   Plan {
@@ -984,7 +986,7 @@ fn session(options: &Options) -> Result<Session> {
 async fn startup(options: &Options) -> Answer {
   let session = match session(options) {
     Ok(session) => session,
-    Err(e) => return Answer::Status(format!("cannot open Luthier's data: {e}")),
+    Err(e) => return Answer::Refreshed(format!("cannot open Luthier's data: {e}")),
   };
   let outcomes = session.refresh_due().await;
   let failed: Vec<String> = outcomes
@@ -1000,13 +1002,13 @@ async fn startup(options: &Options) -> Answer {
   if outcomes.iter().any(|o| o.updated) {
     return Answer::Refreshed("Package lists updated".into());
   }
-  Answer::Status("Ready".into())
+  Answer::Ready
 }
 
 async fn refresh(options: &Options) -> Answer {
   let session = match session(options) {
     Ok(session) => session,
-    Err(e) => return Answer::Status(format!("cannot open Luthier's data: {e}")),
+    Err(e) => return Answer::Refreshed(format!("cannot open Luthier's data: {e}")),
   };
   match session.refresh().await {
     Ok(outcomes) => {
