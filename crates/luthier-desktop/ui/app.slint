@@ -661,10 +661,14 @@ export component AppWindow inherits Window {
                     return accept;
                 }
             }
-            // Reading about it, which a job under way does not stop.
+            // Reading about it, which a job under way does not stop. Nothing
+            // asks first, as for the rest, so it waits for the details of the
+            // row selected: those of the one just left are still up.
             if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail
                 && event.text == "o" && root.detail.links.length > 0 {
-                root.open-link(root.detail.links[0].url);
+                if root.current >= 0 && root.detail.id == root.rows[root.current].id {
+                    root.open-link(root.detail.links[0].url);
+                }
                 return accept;
             }
             // Acting on the selected package, from the list or its details.

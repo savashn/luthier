@@ -2787,6 +2787,7 @@ mod tests {
     let ui = window(960);
     rows(&ui, 3);
     ui.set_detail(detail(&PackageInfo {
+      id: "package-0".into(),
       homepage: Some("https://a.example".into()),
       repository: Some("https://b.example".into()),
       ..info_tagged(&[])
@@ -3630,5 +3631,28 @@ mod tests {
     assert!(ui.get_filter_clap());
     show_detail(&ui, &front, &long_package("package-1"), false);
     assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn o_opens_nothing_while_the_details_are_of_the_row_just_left() {
+    let (ui, opened) = linking_window();
+    send(&ui, Key::DownArrow);
+    send(&ui, "j");
+    send(&ui, "o");
+    assert!(opened.borrow().is_empty());
+  }
+
+  #[test]
+  fn o_opens_the_website_once_the_details_of_the_row_arrive() {
+    let (ui, opened) = linking_window();
+    send(&ui, Key::DownArrow);
+    send(&ui, "j");
+    ui.set_detail(detail(&PackageInfo {
+      id: "package-1".into(),
+      homepage: Some("https://c.example".into()),
+      ..info_tagged(&[])
+    }));
+    send(&ui, "o");
+    assert_eq!(*opened.borrow(), ["https://c.example"]);
   }
 }
