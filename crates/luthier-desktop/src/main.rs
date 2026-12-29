@@ -65,6 +65,22 @@ impl Generations {
   }
 }
 
+/// What a page was asked to list. The same again, after a job or a refresh,
+/// is the page read again rather than another one.
+#[derive(Debug, Clone, PartialEq)]
+struct Asked {
+  page: Page,
+  query: String,
+  filter: SearchFilter,
+}
+
+/// What the rows were last asked for, and what those shown answer.
+#[derive(Debug, Default)]
+struct Rows {
+  asked: Option<Asked>,
+  shown: Option<Asked>,
+}
+
 /// The package whose details are shown, as far as acting on it needs.
 #[derive(Debug, Clone, Default)]
 struct Selected {
@@ -113,6 +129,7 @@ struct Front {
   background: Sender<Request>,
   selected: Arc<Mutex<Selected>>,
   pending: Arc<Mutex<Option<Pending>>>,
+  rows: Arc<Mutex<Rows>>,
   /// Shown beside the status, so a window reading a scratch root says so.
   location: Arc<str>,
 }
@@ -140,6 +157,16 @@ impl Front {
     if let Ok(mut pending) = self.pending.lock() {
       *pending = next;
     }
+  }
+
+  /// Notes that the rows asked for last are now the ones shown, and says
+  /// whether they were already: the page was read again.
+  fn rows_arrived(&self) -> bool {
+    self.rows.lock().is_ok_and(|mut rows| {
+      let again = rows.asked.is_some() && rows.asked == rows.shown;
+      rows.shown = rows.asked.clone();
+      again
+    })
   }
 }
 
@@ -173,6 +200,7 @@ fn main() -> Result<(), slint::PlatformError> {
     background,
     selected: Arc::default(),
     pending: Arc::default(),
+    rows: Arc::default(),
     location: match &args.root {
       Some(root) => format!("reading {}", root.display()).into(),
       None => "".into(),
@@ -597,11 +625,22 @@ fn set_status(ui: &AppWindow, front: &Front, status: &str) {
 fn clear_page(ui: &AppWindow, front: &Front) {
   set_rows(ui, front, Vec::new(), "");
   ui.set_loading(true);
+  // Whatever it lists next is new to it, the same as before included.
+  if let Ok(mut rows) = front.rows.lock() {
+    *rows = Rows::default();
+  }
 }
 
 /// Asks for what the current page lists. An empty search lists every
 /// package, so the lists can be browsed without knowing a name.
 fn request_page(ui: &AppWindow, front: &Front) {
+  if let Ok(mut rows) = front.rows.lock() {
+    rows.asked = Some(Asked {
+      page: ui.get_page(),
+      query: ui.get_query().trim().to_owned(),
+      filter: filter(ui),
+    });
+  }
   let generation = Generations::next(&front.generations.list);
   match ui.get_page() {
     Page::Search => front.send(Request::Search {
@@ -1094,8 +1133,22 @@ fn set_rows(ui: &AppWindow, front: &Front, rows: Vec<PackageRow>, empty: &str) {
   ui.set_loading(false);
   ui.set_failed(false);
   ui.set_empty_text(empty.into());
+  let again = front.rows_arrived();
+  let selected = usize::try_from(ui.get_current())
+    .ok()
+    .and_then(|at| Some((at, ui.get_rows().row_data(at)?.id)))
+    .filter(|_| again && !rows.is_empty());
+  // Read again, a page keeps its place: the package selected, or the one now
+  // where it was.
+  let place = selected.map(|(at, id)| {
+    let listed = rows.iter().position(|row| row.id == id);
+    (listed.unwrap_or(at.min(rows.len() - 1)), listed.is_some())
+  });
   ui.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
-  ui.invoke_rows_replaced();
+  match place {
+    Some((at, same)) => ui.invoke_rows_read_again(i32::try_from(at).unwrap_or(0), same),
+    None => ui.invoke_rows_replaced(),
+  }
 }
 
 /// Shows why the page has no rows where they would be: an empty page would
@@ -1937,6 +1990,7 @@ mod tests {
       background: channel().0,
       selected: Arc::default(),
       pending: Arc::default(),
+      rows: Arc::default(),
       location: "".into(),
     }
   }
@@ -3840,5 +3894,126 @@ mod tests {
     });
     assert_eq!(row.badge, "Installed 1.2.3");
     assert_eq!(row.version, "");
+  }
+
+  /// Asks for what the page lists, and answers with these packages.
+  fn list(ui: &AppWindow, front: &Front, ids: &[String]) {
+    request_page(ui, front);
+    let results = ids
+      .iter()
+      .map(|id| SearchResult {
+        id: id.clone(),
+        ..found("1.0.0", None)
+      })
+      .collect();
+    let answer = Answer::Search {
+      generation: front.generations.list.load(Ordering::SeqCst),
+      results: Ok(results),
+    };
+    apply(ui, answer, front);
+  }
+
+  fn ids(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+  }
+
+  /// A window listing `a`, `b` and `c`, with `b` selected.
+  fn second_of_three(width: u32) -> (AppWindow, Front) {
+    let ui = window(width);
+    let front = front();
+    list(&ui, &front, &ids(&["a", "b", "c"]));
+    send(&ui, Key::DownArrow);
+    send(&ui, "j");
+    assert_eq!(ui.get_current(), 1);
+    (ui, front)
+  }
+
+  #[test]
+  fn a_page_read_again_keeps_the_package_selected() {
+    let (ui, front) = second_of_three(960);
+    list(&ui, &front, &ids(&["a", "new", "b", "c"]));
+    assert_eq!(ui.get_current(), 2);
+  }
+
+  #[test]
+  fn a_page_read_again_without_the_package_selected_goes_to_the_next() {
+    let (ui, front) = second_of_three(960);
+    list(&ui, &front, &ids(&["a", "c"]));
+    assert_eq!(ui.get_current(), 1);
+  }
+
+  #[test]
+  fn a_page_read_again_without_its_last_package_goes_to_the_one_before() {
+    let (ui, front) = second_of_three(960);
+    list(&ui, &front, &ids(&["a"]));
+    assert_eq!(ui.get_current(), 0);
+  }
+
+  #[test]
+  fn a_page_read_again_with_nothing_left_selects_nothing() {
+    let (ui, front) = second_of_three(960);
+    list(&ui, &front, &[]);
+    assert_eq!(ui.get_current(), -1);
+  }
+
+  #[test]
+  fn a_page_read_again_stays_where_it_was_scrolled() {
+    let ui = window(960);
+    let front = front();
+    let many: Vec<String> = (0..50).map(|i| format!("package-{i}")).collect();
+    list(&ui, &front, &many);
+    send(&ui, Key::DownArrow);
+    send(&ui, "G");
+    list(&ui, &front, &many);
+    assert_eq!(ui.get_current(), 49);
+    click(&ui, 200.0, 400.0);
+    assert!(ui.get_current() > 40, "{}", ui.get_current());
+  }
+
+  #[test]
+  fn another_search_starts_at_its_first_package() {
+    let (ui, front) = second_of_three(960);
+    ui.set_query("x".into());
+    list(&ui, &front, &ids(&["a", "b"]));
+    assert_eq!(ui.get_current(), 0);
+  }
+
+  #[test]
+  fn another_filter_starts_at_its_first_package() {
+    let (ui, front) = second_of_three(960);
+    ui.set_filter_clap(true);
+    list(&ui, &front, &ids(&["a", "b"]));
+    assert_eq!(ui.get_current(), 0);
+  }
+
+  #[test]
+  fn a_page_opened_again_starts_at_its_first_package() {
+    let (ui, front) = second_of_three(960);
+    clear_page(&ui, &front);
+    list(&ui, &front, &ids(&["a", "b"]));
+    assert_eq!(ui.get_current(), 0);
+  }
+
+  /// `second_of_three` in a narrow window, with the details of `b` open.
+  fn second_opened() -> (AppWindow, Front) {
+    let (ui, front) = second_of_three(400);
+    show_detail(&ui, &front, &long_package("b"), false);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_area(), Area::Detail);
+    (ui, front)
+  }
+
+  #[test]
+  fn details_open_in_a_narrow_window_stay_when_the_page_is_read_again() {
+    let (ui, front) = second_opened();
+    list(&ui, &front, &ids(&["a", "b", "c"]));
+    assert_eq!(ui.get_area(), Area::Detail);
+  }
+
+  #[test]
+  fn details_open_in_a_narrow_window_give_way_when_their_package_is_gone() {
+    let (ui, front) = second_opened();
+    list(&ui, &front, &ids(&["a", "c"]));
+    assert_eq!(ui.get_area(), Area::List);
   }
 }

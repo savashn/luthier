@@ -445,6 +445,23 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Called when the page was read again: `at` is the row selected before, or
+    // with `same` false the one now in the place of a package that is gone.
+    public function rows-read-again(at: int, same: bool) {
+        list.content-y = min(0px, max(list.content-y,
+            list.visible-height - root.rows.length * root.row-height));
+        if same {
+            root.current = at;
+            root.current-changed(at);
+        } else {
+            // The details open in the list's place were its.
+            if root.narrow && root.area == Area.detail {
+                root.focus-list();
+            }
+            root.select(at);
+        }
+    }
+
     function select(index: int) {
         root.opening = false;
         if root.rows.length > 0 {
