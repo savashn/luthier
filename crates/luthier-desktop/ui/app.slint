@@ -440,6 +440,10 @@ export component AppWindow inherits Window {
         list.content-y = 0;
         if root.rows.length == 0 {
             root.current = -1;
+            // No details to show in the list's place, which says why.
+            if root.narrow && root.area == Area.detail {
+                root.focus-list();
+            }
         } else {
             root.select(0);
         }

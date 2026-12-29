@@ -4247,4 +4247,11 @@ mod tests {
     shift(&ui, Key::DownArrow);
     assert_eq!(ui.get_detail_scroll(), -40.0);
   }
+
+  #[test]
+  fn details_open_in_a_narrow_window_give_way_when_nothing_is_left() {
+    let (ui, front) = second_opened();
+    list(&ui, &front, &[]);
+    assert_eq!(ui.get_area(), Area::List);
+  }
 }
