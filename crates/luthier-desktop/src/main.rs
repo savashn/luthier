@@ -4375,4 +4375,41 @@ mod tests {
     show_detail(&ui, &front, &offered("snare", &[]), false);
     assert!(ui.get_tick_lv2());
   }
+
+  /// Opens the menu of the text field at `x`, `y` with a right click.
+  fn open_menu(ui: &AppWindow, x: f32, y: f32) {
+    use slint::platform::PointerEventButton;
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Right;
+    for event in [
+      WindowEvent::PointerMoved { position },
+      WindowEvent::PointerPressed { position, button },
+      WindowEvent::PointerReleased { position, button },
+    ] {
+      ui.window().dispatch_event(event);
+    }
+  }
+
+  #[test]
+  fn a_right_click_in_the_search_field_opens_its_menu() {
+    let ui = window(960);
+    send(&ui, "a");
+    open_menu(&ui, 250.0, 36.0);
+    // Select all is its last; what is typed next takes the text's place.
+    send(&ui, Key::UpArrow);
+    send(&ui, Key::Return);
+    send(&ui, "b");
+    assert_eq!(ui.get_query(), "b");
+  }
+
+  #[test]
+  fn a_click_in_the_margin_of_the_search_field_takes_the_keyboard_there() {
+    let ui = window(960);
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    // On the icon, past the sidebar.
+    click(&ui, 100.0, 36.0);
+    send(&ui, "a");
+    assert_eq!(ui.get_query(), "a");
+  }
 }

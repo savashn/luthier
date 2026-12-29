@@ -415,6 +415,12 @@ export component Field inherits Rectangle {
     forward-focus: input;
 
     if input.has-focus: KeyboardSpot { }
+    // The margins take the keyboard too, not only the text. Behind the menu,
+    // which would not see a right click taken here first.
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
     ContextMenuArea {
         Menu {
             MenuItem {
@@ -433,11 +439,6 @@ export component Field inherits Rectangle {
                 title: "Select all";
                 activated => { input.select-all(); }
             }
-        }
-        // The margins take the keyboard too, not only the text.
-        TouchArea {
-            mouse-cursor: MouseCursor.text;
-            clicked => { input.focus(); }
         }
         HorizontalLayout {
             padding-left: 12px;
