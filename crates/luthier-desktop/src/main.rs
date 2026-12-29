@@ -3515,4 +3515,96 @@ mod tests {
     send(&ui, Key::Return);
     assert_eq!(ui.get_category_index(), 1);
   }
+
+  /// Turns the wheel over the details, or the settings, by `by` pixels.
+  fn wheel(ui: &AppWindow, by: f32) {
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+      position: slint::LogicalPosition::new(650.0, 300.0),
+      delta_x: 0.0,
+      delta_y: by,
+    });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+  }
+
+  #[test]
+  fn the_keys_still_work_after_a_value_is_scrolled_away_with_the_keys() {
+    let (ui, _) = copying_window();
+    send(&ui, Key::PageDown);
+    send(&ui, Key::PageDown);
+    send(&ui, Key::Escape);
+    assert_eq!(ui.get_area(), Area::List);
+  }
+
+  #[test]
+  fn the_keys_still_work_after_a_value_is_scrolled_away_with_the_wheel() {
+    let (ui, _) = copying_window();
+    wheel(&ui, -900.0);
+    assert!(ui.get_detail_scroll() < -300.0);
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+  }
+
+  #[test]
+  fn the_keys_still_work_after_a_button_is_scrolled_away() {
+    let (ui, _) = scrolled_window();
+    send(&ui, Key::Home);
+    // To Install, the first Tab reaches.
+    send(&ui, Key::Tab);
+    wheel(&ui, -900.0);
+    assert!(ui.get_detail_scroll() < -300.0);
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+  }
+
+  #[test]
+  fn a_value_still_in_view_keeps_the_keyboard_when_scrolled() {
+    let (ui, _) = copying_window();
+    wheel(&ui, -20.0);
+    let scrolled = ui.get_detail_scroll();
+    assert!(scrolled < 0.0);
+    // The value's own: it extends what is selected, and scrolls nothing.
+    shift(&ui, Key::DownArrow);
+    assert_eq!(ui.get_detail_scroll(), scrolled);
+  }
+
+  #[test]
+  fn the_keys_still_work_after_a_location_being_typed_is_scrolled_away() {
+    let (ui, _, _) = typing_a_location();
+    // The first field stays; more below it make something to scroll.
+    let rows = [
+      LocationKind::Libraries,
+      LocationKind::Plugins,
+      LocationKind::Clap,
+      LocationKind::Vst3,
+      LocationKind::Lv2,
+    ];
+    let shown = ui.get_locations();
+    let shown = shown
+      .as_any()
+      .downcast_ref::<VecModel<LocationRow>>()
+      .unwrap();
+    shown.extend(rows.map(|kind| LocationRow {
+      kind: kind.label().into(),
+      ..Default::default()
+    }));
+    ui.window().set_size(PhysicalSize::new(960, 520));
+    wheel(&ui, -900.0);
+    send(&ui, Key::F1);
+    assert!(ui.get_help_open());
+  }
+
+  #[test]
+  fn tab_walks_the_details_past_what_is_in_view() {
+    let (ui, _) = copying_window();
+    ui.window().set_size(PhysicalSize::new(960, 300));
+    for _ in 0..6 {
+      send(&ui, Key::Tab);
+      i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+    }
+    assert!(ui.get_detail_scroll() < 0.0, "{}", ui.get_detail_scroll());
+    // Still in a value: with the keyboard in the pane itself, it scrolls.
+    let scrolled = ui.get_detail_scroll();
+    shift(&ui, Key::DownArrow);
+    assert_eq!(ui.get_detail_scroll(), scrolled);
+  }
 }

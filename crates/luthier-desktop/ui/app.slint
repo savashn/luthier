@@ -14,7 +14,7 @@
 
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionButton, Card, CategoryTile, Chip, Emphasis, Field, Heading, Icon, KeyCap, Label, Overlay, Pill, ProgressBar, Select, Tone } from "widgets.slint";
+import { ActionButton, Card, CategoryTile, Chip, Emphasis, Field, Heading, Icon, KeyboardSpot, KeyCap, Label, Overlay, Pill, ProgressBar, Scrolled, Select, Tone } from "widgets.slint";
 
 // How a package stands, as the end of its row says it.
 export enum Standing { none, installed, update, pinned }
@@ -549,7 +549,27 @@ export component AppWindow inherits Window {
         root.ticks-changed();
     }
 
+    // What has the keyboard was scrolled out of sight.
+    property <int> scrolled-away: Scrolled.left;
+    changed scrolled-away => {
+        if root.page == Page.settings {
+            settings-scope.focus();
+        } else if root.area == Area.detail {
+            detail-scope.focus();
+        }
+    }
+    property <length> scrolled-top: root.page == Page.settings
+        ? settings-view.absolute-position.y : detail-view.absolute-position.y;
+    property <length> scrolled-bottom: root.scrolled-top
+        + (root.page == Page.settings ? settings-view.visible-height : detail-view.visible-height);
+    changed scrolled-top => { Scrolled.top = root.scrolled-top; }
+    changed scrolled-bottom => { Scrolled.bottom = root.scrolled-bottom; }
+
     function scroll-detail(by: length) {
+        // The next key may come before what is scrolled away is noticed.
+        if !detail-scope.has-focus {
+            detail-scope.focus();
+        }
         detail-view.content-y = min(0px, max(detail-view.content-y - by,
             detail-view.visible-height - detail-view.content-height));
     }
@@ -1302,6 +1322,7 @@ export component AppWindow inherits Window {
                                                         changed has-focus => {
                                                             if self.has-focus { root.area = Area.detail; }
                                                         }
+                                                        if self.has-focus: KeyboardSpot { }
                                                     }
                                                 }
                                             }
@@ -1723,6 +1744,8 @@ export component AppWindow inherits Window {
         : [{ keys: "Tab", action: "Next field" }, { keys: "Ctrl F", action: "Search" }, { keys: "F1", action: "All keys" }];
 
     init => {
+        Scrolled.top = root.scrolled-top;
+        Scrolled.bottom = root.scrolled-bottom;
         root.focus-search();
     }
 }

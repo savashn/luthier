@@ -46,8 +46,28 @@ export component KeyCap inherits Rectangle {
     }
 }
 
+// The part of the window that scrolls. Slint takes the keyboard from what has
+// it once it is scrolled out of sight, and gives it to nothing: no key would
+// reach the window then, Ctrl+Q included. So the window is told first, by
+// `left`, and takes the keyboard back.
+export global Scrolled {
+    in-out property <length> top;
+    in-out property <length> bottom;
+    // Counts how often what has the keyboard went out of sight.
+    in-out property <int> left;
+}
+
+// Lies over what has the keyboard, for as long as it has it.
+export component KeyboardSpot inherits Rectangle {
+    property <bool> in-view: self.absolute-position.y + self.height > Scrolled.top
+        && self.absolute-position.y < Scrolled.bottom;
+    changed in-view => {
+        if !self.in-view { Scrolled.left += 1; }
+    }
+}
+
 // Where the keyboard is, among the controls Tab walks.
-export component FocusRing inherits Rectangle {
+export component FocusRing inherits KeyboardSpot {
     border-radius: Theme.radius + 3px;
     border-width: 2px;
     border-color: Theme.accent;
@@ -388,6 +408,7 @@ export component Field inherits Rectangle {
     background: Theme.surface;
     forward-focus: input;
 
+    if input.has-focus: KeyboardSpot { }
     ContextMenuArea {
         Menu {
             MenuItem {
