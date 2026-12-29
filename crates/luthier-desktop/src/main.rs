@@ -4531,4 +4531,32 @@ mod tests {
     let looked: Vec<Request> = looked.try_iter().collect();
     assert!(matches!(looked.as_slice(), [Request::NewerLuthier]));
   }
+
+  #[test]
+  fn the_menu_of_a_field_gives_it_the_keyboard() {
+    let ui = window(960);
+    send(&ui, "a");
+    rows(&ui, 3);
+    send(&ui, Key::DownArrow);
+    assert_eq!(ui.get_area(), Area::List);
+    open_menu(&ui, 250.0, 36.0);
+    send(&ui, Key::UpArrow);
+    send(&ui, Key::Return);
+    send(&ui, "x");
+    assert_eq!(ui.get_query(), "x", "typed over what the menu selected");
+  }
+
+  #[test]
+  fn the_menu_of_a_field_leaves_what_is_selected_in_it() {
+    let ui = window(960);
+    for key in ["a", "b", "c"] {
+      send(&ui, key);
+    }
+    shift(&ui, Key::LeftArrow);
+    open_menu(&ui, 250.0, 36.0);
+    // Cut is its first.
+    send(&ui, Key::DownArrow);
+    send(&ui, Key::Return);
+    assert_eq!(ui.get_query(), "ab");
+  }
 }

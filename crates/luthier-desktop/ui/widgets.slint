@@ -421,12 +421,6 @@ export component Field inherits Rectangle {
     forward-focus: input;
 
     if input.has-focus: KeyboardSpot { }
-    // The margins take the keyboard too, not only the text. Behind the menu,
-    // which would not see a right click taken here first.
-    TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => { input.focus(); }
-    }
     property <int> menus-closed: Menus.closed;
     changed menus-closed => { menu.close(); }
     menu := ContextMenuArea {
@@ -446,6 +440,19 @@ export component Field inherits Rectangle {
             MenuItem {
                 title: "Select all";
                 activated => { input.select-all(); }
+            }
+        }
+        // The margins take the keyboard too, not only the text. A right click
+        // takes it before the menu opens, which gives it back once closed:
+        // what is typed after Paste belongs here.
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { input.focus(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    input.focus();
+                    menu.show({ x: self.mouse-x, y: self.mouse-y });
+                }
             }
         }
         HorizontalLayout {
