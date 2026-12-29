@@ -49,9 +49,10 @@ about.
 
 ### Security
 
-- The desktop app's zbus is 5.19.1, which fixes RUSTSEC-2026-0724: one
-  message from any program on the same D-Bus could cut the app off from it.
-  The command line does not use zbus.
+- The desktop app's zbus is 5.19.2 and its zvariant 5.15.2, which fix
+  RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741: one message from
+  any program on the same D-Bus could cut the app off from it, use up memory
+  or make it panic. The command line uses neither.
 
 ## [0.10.0] — 2026-12-21
 
