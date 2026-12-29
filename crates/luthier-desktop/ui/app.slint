@@ -14,7 +14,7 @@
 
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { ActionButton, Card, CategoryTile, Chip, Emphasis, Field, Heading, Icon, KeyboardSpot, KeyCap, Label, Overlay, Pill, ProgressBar, Scrolled, Select, Tone } from "widgets.slint";
+import { ActionButton, Card, CategoryTile, Chip, Emphasis, Field, Heading, Icon, KeyboardSpot, KeyCap, Label, Menus, Overlay, Pill, ProgressBar, Scrolled, Select, Tone } from "widgets.slint";
 
 // How a package stands, as the end of its row says it.
 export enum Standing { none, installed, update, pinned }
@@ -524,9 +524,10 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Called before a question is asked: choices are drawn over it and take
-    // every key, its answer included.
-    public function close-choices() {
+    // Called before a question is asked: choices and the menu of a text field
+    // are drawn over it and take every key, its answer included.
+    public function close-popups() {
+        Menus.closed += 1;
         category.close();
         kind.close();
         standing.close();

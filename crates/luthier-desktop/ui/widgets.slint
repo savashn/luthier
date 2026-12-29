@@ -389,6 +389,12 @@ export component Select inherits Rectangle {
     }
 }
 
+// Tells every text field to close its menu; they are too many to ask one by
+// one. Counted up, it is noticed before the next key.
+export global Menus {
+    in-out property <int> closed;
+}
+
 // A line to type in.
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
@@ -421,7 +427,9 @@ export component Field inherits Rectangle {
         mouse-cursor: MouseCursor.text;
         clicked => { input.focus(); }
     }
-    ContextMenuArea {
+    property <int> menus-closed: Menus.closed;
+    changed menus-closed => { menu.close(); }
+    menu := ContextMenuArea {
         Menu {
             MenuItem {
                 title: "Cut";

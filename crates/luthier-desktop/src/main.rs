@@ -1120,9 +1120,9 @@ fn handle_quitting(ui: &AppWindow, quit: impl Fn() + Clone + 'static) {
 fn may_quit(ui: &AppWindow) -> bool {
   if ui.get_job_running() {
     // The question takes every key, so nothing may cover it: the list of
-    // keys and a list of choices, which are drawn over it, make way.
+    // keys and whatever popped up, which are drawn over it, make way.
     ui.set_help_open(false);
-    ui.invoke_close_choices();
+    ui.invoke_close_popups();
     ui.set_quit_open(true);
     false
   } else {
@@ -1147,9 +1147,9 @@ fn open_dialog(ui: &AppWindow, title: &str, plan: PlanSummary, confirm: &str) {
   // A long plan scrolls; a new one starts at its top.
   ui.set_dialog_scroll(0.0);
   // The confirmation takes every key, so nothing may cover it: the list of
-  // keys or of choices, opened while the plan was worked out, makes way.
+  // keys and whatever popped up while the plan was worked out make way.
   ui.set_help_open(false);
-  ui.invoke_close_choices();
+  ui.invoke_close_popups();
   ui.set_dialog_open(true);
 }
 
@@ -4411,5 +4411,36 @@ mod tests {
     click(&ui, 100.0, 36.0);
     send(&ui, "a");
     assert_eq!(ui.get_query(), "a");
+  }
+
+  #[test]
+  fn a_confirmation_closes_the_menu_of_the_search_field() {
+    let ui = window(960);
+    let accepted = counter();
+    ui.on_dialog_accepted({
+      let accepted = accepted.clone();
+      move || accepted.set(accepted.get() + 1)
+    });
+    open_menu(&ui, 250.0, 36.0);
+    open_dialog(&ui, "Install Kick?", PlanSummary::default(), "Install");
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send(&ui, Key::Return);
+    assert_eq!(accepted.get(), 1);
+  }
+
+  #[test]
+  fn the_quit_question_closes_the_menu_of_a_location() {
+    let (ui, _, _) = typing_a_location();
+    let quits = counter();
+    handle_quitting(&ui, {
+      let quits = quits.clone();
+      move || quits.set(quits.get() + 1)
+    });
+    ui.set_job_running(true);
+    open_menu(&ui, 200.0, 415.0);
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send(&ui, Key::Return);
+    assert_eq!(quits.get(), 1);
   }
 }
