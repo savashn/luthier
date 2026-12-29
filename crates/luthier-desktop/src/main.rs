@@ -249,7 +249,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
       };
       if let (Err(e), Some(ui)) = (browser::open(&url, failed), weak.upgrade()) {
-        set_status(&ui, &front, &format!("Could not open a browser: {e}"));
+        let said = format!("Could not open a browser for {url}: {e}");
+        set_status(&ui, &front, &said);
       }
     }
   });
@@ -1205,27 +1206,35 @@ fn first_line(text: &str) -> &str {
   text.lines().next().unwrap_or("").trim()
 }
 
-/// The pages a package names, each once, the website first. Only what a
-/// browser opens as a page: the addresses come from the package lists, and
-/// handing the desktop any other scheme could open a file or start a program.
-fn links(info: &PackageInfo) -> Vec<Link> {
-  let mut links: Vec<Link> = Vec::new();
+/// The addresses a package names, each once, the website first.
+fn addresses(info: &PackageInfo) -> Vec<(&'static str, &str)> {
+  let mut addresses: Vec<(&str, &str)> = Vec::new();
   for (label, url) in [
     ("Website", &info.homepage),
     ("Source code", &info.repository),
     ("Manual", &info.documentation),
   ] {
     if let Some(url) = url
-      && (url.starts_with("https://") || url.starts_with("http://"))
-      && !links.iter().any(|link| link.url == url.as_str())
+      && !addresses.iter().any(|(_, named)| named == url)
     {
-      links.push(Link {
-        label: label.into(),
-        url: url.as_str().into(),
-      });
+      addresses.push((label, url));
     }
   }
-  links
+  addresses
+}
+
+/// The addresses to offer as links. Only what a browser opens as a page:
+/// they come from the package lists, and handing the desktop any other
+/// scheme could open a file or start a program.
+fn links(info: &PackageInfo) -> Vec<Link> {
+  addresses(info)
+    .into_iter()
+    .filter(|(_, url)| url.starts_with("https://") || url.starts_with("http://"))
+    .map(|(label, url)| Link {
+      label: label.into(),
+      url: url.into(),
+    })
+    .collect()
 }
 
 fn detail(info: &PackageInfo) -> Detail {
@@ -1260,6 +1269,10 @@ fn detail(info: &PackageInfo) -> Detail {
     format!("{} ({})", info.license, info.license_kind),
   );
   add("Source", info.registry.clone());
+  // Spelled out besides the links, to copy where no browser opens them.
+  for (label, url) in addresses(info) {
+    add(label, url.to_owned());
+  }
   add(
     "Install rules",
     match info.rules_reviewed {
@@ -3768,5 +3781,52 @@ mod tests {
         .dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
     }
     assert_eq!(opened.borrow().len(), 1);
+  }
+
+  /// The addresses among the details' fields, with their labels.
+  fn spelled_out(homepage: &str, repository: &str, documentation: &str) -> Vec<(String, String)> {
+    let some = |url: &str| (!url.is_empty()).then(|| url.to_owned());
+    let mut fields = fields_of(&PackageInfo {
+      homepage: some(homepage),
+      repository: some(repository),
+      documentation: some(documentation),
+      ..info_tagged(&[])
+    });
+    fields.retain(|(_, value)| value.contains("://"));
+    fields
+  }
+
+  #[test]
+  fn the_details_spell_out_the_addresses_to_copy() {
+    assert_eq!(
+      spelled_out(
+        "https://a.example",
+        "https://b.example",
+        "https://c.example"
+      ),
+      [
+        ("Website", "https://a.example"),
+        ("Source code", "https://b.example"),
+        ("Manual", "https://c.example"),
+      ]
+      .map(|(label, url)| (label.to_owned(), url.to_owned()))
+    );
+  }
+
+  #[test]
+  fn an_address_no_browser_opens_is_still_spelled_out() {
+    let git = "git://a.example/kick.git";
+    assert_eq!(
+      spelled_out("", git, ""),
+      [("Source code".to_owned(), git.to_owned())]
+    );
+  }
+
+  #[test]
+  fn an_address_named_twice_is_spelled_out_once() {
+    assert_eq!(
+      spelled_out("https://a.example", "https://a.example", "").len(),
+      1
+    );
   }
 }
