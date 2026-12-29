@@ -677,7 +677,8 @@ export component AppWindow inherits Window {
             // row selected: those of the one just left are still up.
             if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail
                 && event.text == "o" && root.detail.links.length > 0 {
-                if root.current >= 0 && root.detail.id == root.rows[root.current].id {
+                // Held down, it is still one page.
+                if !event.repeat && root.current >= 0 && root.detail.id == root.rows[root.current].id {
                     root.open-link(root.detail.links[0].url);
                 }
                 return accept;

@@ -3755,4 +3755,18 @@ mod tests {
     assert_eq!(quits.get(), 1);
     assert_eq!(changes.get(), 0, "nothing was chosen");
   }
+
+  #[test]
+  fn o_held_down_opens_the_website_once() {
+    let (ui, opened) = linking_window();
+    send(&ui, Key::DownArrow);
+    let text = SharedString::from("o");
+    ui.window()
+      .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    for _ in 0..5 {
+      ui.window()
+        .dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
+    }
+    assert_eq!(opened.borrow().len(), 1);
+  }
 }
