@@ -115,15 +115,16 @@ enum Pending {
 /// What the window needs to ask and to judge answers, shared with the
 /// closures that deliver them.
 ///
-/// Four workers, not one: a package's details may need its document
-/// fetched from the network, with retries, and an install takes as long as
-/// its download; neither may hold back the list the user is typing into. Nor
-/// may what nobody asked for, counting updates and looking for a newer
-/// Luthier, hold back what somebody did.
+/// Five workers, not one: a package's details, and finding what can be
+/// upgraded, may need documents fetched from the network, with retries, and
+/// an install takes as long as its download; none may hold back the list the
+/// user is typing into. Nor may what nobody asked for, counting updates and
+/// looking for a newer Luthier, hold back what somebody did.
 #[derive(Clone)]
 struct Front {
   generations: Arc<Generations>,
   lists: Sender<Request>,
+  updates: Sender<Request>,
   details: Sender<Request>,
   jobs: Sender<Request>,
   background: Sender<Request>,
@@ -133,13 +134,20 @@ struct Front {
   /// The page was opened since the formats of the Settings page were ticked
   /// as they are saved.
   ticks_due: Arc<AtomicBool>,
+  /// The lists are being looked at or fetched. Finding updates waits for it:
+  /// its worker would read the ones about to be replaced.
+  refreshing: Arc<AtomicBool>,
   /// Shown beside the status, so a window reading a scratch root says so.
   location: Arc<str>,
 }
 
 impl Front {
   fn send(&self, request: Request) {
+    if matches!(request, Request::Startup | Request::Refresh) {
+      self.refreshing.store(true, Ordering::SeqCst);
+    }
     let worker = match request {
+      Request::Outdated { .. } => &self.updates,
       Request::Info { .. } | Request::Image { .. } => &self.details,
       Request::CountUpdates | Request::NewerLuthier => &self.background,
       Request::Plan { .. }
@@ -187,6 +195,7 @@ fn main() -> Result<(), slint::PlatformError> {
   let ui = AppWindow::new()?;
   slint::set_xdg_app_id(APP_ID)?;
   let (lists, list_receiver) = channel::<Request>();
+  let (updates, update_receiver) = channel::<Request>();
   let (details, detail_receiver) = channel::<Request>();
   let (jobs, job_receiver) = channel::<Request>();
   let (background, background_receiver) = channel::<Request>();
@@ -198,6 +207,7 @@ fn main() -> Result<(), slint::PlatformError> {
   let front = Front {
     generations: Arc::new(Generations::default()),
     lists,
+    updates,
     details,
     jobs,
     background,
@@ -205,6 +215,7 @@ fn main() -> Result<(), slint::PlatformError> {
     pending: Arc::default(),
     rows: Arc::default(),
     ticks_due: Arc::default(),
+    refreshing: Arc::default(),
     location: match &args.root {
       Some(root) => format!("reading {}", root.display()).into(),
       None => "".into(),
@@ -213,6 +224,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
   for receiver in [
     list_receiver,
+    update_receiver,
     detail_receiver,
     job_receiver,
     background_receiver,
@@ -658,6 +670,8 @@ fn request_page(ui: &AppWindow, front: &Front) {
       filter: filter(ui),
     }),
     Page::Installed => front.send(Request::Installed { generation }),
+    // Asked for again when the refresh ends.
+    Page::Updates if front.refreshing.load(Ordering::SeqCst) => {}
     Page::Updates => front.send(Request::Outdated { generation }),
     Page::Settings => front.send(Request::Settings),
   }
@@ -757,10 +771,15 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Ready => {
       ui.set_busy(false);
       set_status(ui, front, "Ready");
+      front.refreshing.store(false, Ordering::SeqCst);
+      if ui.get_page() == Page::Updates {
+        request_page(ui, front);
+      }
       front.send(Request::CountUpdates);
     }
     Answer::Refreshed(status) => {
       ui.set_busy(false);
+      front.refreshing.store(false, Ordering::SeqCst);
       set_status(ui, front, &status);
       request_page(ui, front);
       front.send(Request::CountUpdates);
@@ -2004,6 +2023,7 @@ mod tests {
     Front {
       generations: Arc::default(),
       lists: channel().0,
+      updates: channel().0,
       details: channel().0,
       jobs: channel().0,
       background: channel().0,
@@ -2011,6 +2031,7 @@ mod tests {
       pending: Arc::default(),
       rows: Arc::default(),
       ticks_due: Arc::default(),
+      refreshing: Arc::default(),
       location: "".into(),
     }
   }
@@ -4128,5 +4149,54 @@ mod tests {
   #[test]
   fn updates_are_counted_once_the_lists_are_refreshed() {
     assert_eq!(counts_after(Answer::Refreshed("Updated".into())), 1);
+  }
+
+  /// The Updates page, and what it asks of the worker that finds updates.
+  fn finding_updates() -> (AppWindow, Front, std::sync::mpsc::Receiver<Request>) {
+    let ui = window(960);
+    let (updates, asked) = channel();
+    let front = Front { updates, ..front() };
+    ui.set_page(Page::Updates);
+    (ui, front, asked)
+  }
+
+  #[test]
+  fn finding_updates_does_not_hold_back_a_search() {
+    let (ui, front, asked) = finding_updates();
+    let (lists, listed) = channel();
+    let front = Front { lists, ..front };
+    request_page(&ui, &front);
+    ui.set_page(Page::Search);
+    request_page(&ui, &front);
+    let asked: Vec<Request> = asked.try_iter().collect();
+    assert!(matches!(asked.as_slice(), [Request::Outdated { .. }]));
+    let listed: Vec<Request> = listed.try_iter().collect();
+    assert!(matches!(listed.as_slice(), [Request::Search { .. }]));
+  }
+
+  #[test]
+  fn updates_are_not_looked_for_in_lists_being_refreshed() {
+    let (ui, front, asked) = finding_updates();
+    front.send(Request::Refresh);
+    request_page(&ui, &front);
+    assert_eq!(asked.try_iter().count(), 0);
+  }
+
+  #[test]
+  fn updates_are_looked_for_once_a_refresh_ends() {
+    let (ui, front, asked) = finding_updates();
+    front.send(Request::Refresh);
+    request_page(&ui, &front);
+    apply(&ui, Answer::Refreshed("Updated".into()), &front);
+    assert_eq!(asked.try_iter().count(), 1);
+  }
+
+  #[test]
+  fn updates_are_looked_for_once_the_lists_are_found_up_to_date() {
+    let (ui, front, asked) = finding_updates();
+    front.send(Request::Startup);
+    request_page(&ui, &front);
+    apply(&ui, Answer::Ready, &front);
+    assert_eq!(asked.try_iter().count(), 1);
   }
 }
