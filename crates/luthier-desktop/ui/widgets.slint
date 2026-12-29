@@ -260,6 +260,9 @@ export component Select inherits Rectangle {
         popup.show();
     }
 
+    // Takes the choices down unanswered, if they are open.
+    public function close() { popup.close(); }
+
     // Closing the choices comes last: it takes them down, and with them
     // whatever is still to be done by the one chosen.
     function choose(index: int) {

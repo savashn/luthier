@@ -38,7 +38,8 @@ about.
   details. Only a key did, so with the mouse nothing could be installed or
   removed there.
 - In the desktop app a click on an empty part of the window no longer stops
-  what is being typed in the search field.
+  what is being typed in the search field, and a confirmation is no longer
+  covered by a filter's list of choices left open, which took its answer.
 
 ## [0.10.0] — 2026-12-21
 

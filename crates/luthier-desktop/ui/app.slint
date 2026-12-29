@@ -492,6 +492,14 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Called before a question is asked: choices are drawn over it and take
+    // every key, its answer included.
+    public function close-choices() {
+        category.close();
+        kind.close();
+        standing.close();
+    }
+
     function open-detail() {
         if root.has-detail {
             root.area = Area.detail;
@@ -997,21 +1005,21 @@ export component AppWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 6px;
-                                Select {
+                                category := Select {
                                     opening => { root.leave-detail(); }
                                     label: "Category";
                                     model: root.categories;
                                     current-index <=> root.category-index;
                                     selected => { root.filters-touched(); }
                                 }
-                                Select {
+                                kind := Select {
                                     opening => { root.leave-detail(); }
                                     label: "Kind";
                                     model: root.kinds;
                                     current-index <=> root.kind-index;
                                     selected => { root.filters-touched(); }
                                 }
-                                Select {
+                                standing := Select {
                                     opening => { root.leave-detail(); }
                                     label: "Status";
                                     model: root.installed-choices;

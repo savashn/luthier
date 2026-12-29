@@ -1028,8 +1028,9 @@ fn handle_quitting(ui: &AppWindow, quit: impl Fn() + Clone + 'static) {
 fn may_quit(ui: &AppWindow) -> bool {
   if ui.get_job_running() {
     // The question takes every key, so nothing may cover it: the list of
-    // keys, the one thing drawn over it, makes way.
+    // keys and a list of choices, which are drawn over it, make way.
     ui.set_help_open(false);
+    ui.invoke_close_choices();
     ui.set_quit_open(true);
     false
   } else {
@@ -1054,8 +1055,9 @@ fn open_dialog(ui: &AppWindow, title: &str, plan: PlanSummary, confirm: &str) {
   // A long plan scrolls; a new one starts at its top.
   ui.set_dialog_scroll(0.0);
   // The confirmation takes every key, so nothing may cover it: the list of
-  // keys, opened while the plan was worked out, makes way.
+  // keys or of choices, opened while the plan was worked out, makes way.
   ui.set_help_open(false);
+  ui.invoke_close_choices();
   ui.set_dialog_open(true);
 }
 
@@ -3721,5 +3723,36 @@ mod tests {
     click(&ui, 300.0, 625.0);
     send(&ui, "r");
     assert_eq!(ui.get_query(), "sur");
+  }
+
+  #[test]
+  fn a_confirmation_closes_a_list_of_choices_left_open() {
+    let (ui, changes) = choosing_a_category();
+    let accepted = counter();
+    ui.on_dialog_accepted({
+      let accepted = accepted.clone();
+      move || accepted.set(accepted.get() + 1)
+    });
+    open_dialog(&ui, "Install Kick?", PlanSummary::default(), "Install");
+    send(&ui, "j");
+    send(&ui, Key::Return);
+    assert_eq!(accepted.get(), 1);
+    assert_eq!(changes.get(), 0, "nothing was chosen");
+  }
+
+  #[test]
+  fn the_quit_question_closes_a_list_of_choices_left_open() {
+    let (ui, changes) = choosing_a_category();
+    let quits = counter();
+    handle_quitting(&ui, {
+      let quits = quits.clone();
+      move || quits.set(quits.get() + 1)
+    });
+    ui.set_job_running(true);
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(ui.get_quit_open());
+    send(&ui, Key::Return);
+    assert_eq!(quits.get(), 1);
+    assert_eq!(changes.get(), 0, "nothing was chosen");
   }
 }
