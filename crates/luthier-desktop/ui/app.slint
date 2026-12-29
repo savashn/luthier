@@ -594,6 +594,9 @@ export component AppWindow inherits Window {
     }
 
     keys := FocusScope {
+        // A click on nothing leaves the keyboard where it is. Taken here, it
+        // would end what is being typed with nothing to show for it.
+        focus-on-click: false;
         // Every key passes here before the focused widget sees it. What
         // applies everywhere is handled first; then what applies where the
         // keyboard is. Anything not handled goes on to the widget, so typing

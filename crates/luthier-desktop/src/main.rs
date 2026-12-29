@@ -3710,4 +3710,16 @@ mod tests {
       .collect();
     assert_eq!(shown[0], "1.0.0");
   }
+
+  #[test]
+  fn a_click_on_nothing_leaves_the_keyboard_in_the_search_field() {
+    let ui = window(960);
+    send(&ui, "s");
+    // Below the sidebar's pages, then the status line.
+    click(&ui, 32.0, 400.0);
+    send(&ui, "u");
+    click(&ui, 300.0, 625.0);
+    send(&ui, "r");
+    assert_eq!(ui.get_query(), "sur");
+  }
 }
