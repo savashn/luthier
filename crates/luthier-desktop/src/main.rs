@@ -128,11 +128,12 @@ enum Pending {
 /// What the window needs to ask and to judge answers, shared with the
 /// closures that deliver them.
 ///
-/// Five workers, not one: a package's details, and finding what can be
+/// Six workers, not one: a package's details, and finding what can be
 /// upgraded, may need documents fetched from the network, with retries, and
 /// an install takes as long as its download; none may hold back the list the
 /// user is typing into. Nor may what nobody asked for, counting updates and
-/// looking for a newer Luthier, hold back what somebody did.
+/// looking for a newer Luthier, hold back what somebody did, nor the second,
+/// which waits on GitHub, the first.
 #[derive(Clone)]
 struct Front {
   generations: Arc<Generations>,
@@ -141,6 +142,7 @@ struct Front {
   details: Sender<Request>,
   jobs: Sender<Request>,
   background: Sender<Request>,
+  luthier: Sender<Request>,
   selected: Arc<Mutex<Selected>>,
   pending: Arc<Mutex<Option<Pending>>>,
   rows: Arc<Mutex<Rows>>,
@@ -159,7 +161,8 @@ impl Front {
     let worker = match request {
       Request::Outdated { .. } => &self.updates,
       Request::Info { .. } | Request::Image { .. } => &self.details,
-      Request::CountUpdates | Request::NewerLuthier => &self.background,
+      Request::CountUpdates => &self.background,
+      Request::NewerLuthier => &self.luthier,
       Request::Plan { .. }
       | Request::Run { .. }
       | Request::PlanLuthier { .. }
@@ -228,6 +231,7 @@ fn main() -> Result<(), slint::PlatformError> {
   let (details, detail_receiver) = channel::<Request>();
   let (jobs, job_receiver) = channel::<Request>();
   let (background, background_receiver) = channel::<Request>();
+  let (luthier, luthier_receiver) = channel::<Request>();
   let options = Options {
     root: args.root.clone(),
     registry_path: args.registry_path,
@@ -240,6 +244,7 @@ fn main() -> Result<(), slint::PlatformError> {
     details,
     jobs,
     background,
+    luthier,
     selected: Arc::default(),
     pending: Arc::default(),
     rows: Arc::default(),
@@ -257,6 +262,7 @@ fn main() -> Result<(), slint::PlatformError> {
     detail_receiver,
     job_receiver,
     background_receiver,
+    luthier_receiver,
   ] {
     let weak = ui.as_weak();
     let front = front.clone();
@@ -2061,6 +2067,7 @@ mod tests {
       details: channel().0,
       jobs: channel().0,
       background: channel().0,
+      luthier: channel().0,
       selected: Arc::default(),
       pending: Arc::default(),
       rows: Arc::default(),
@@ -3385,9 +3392,11 @@ mod tests {
   fn what_nobody_asked_for_waits_in_no_ones_way() {
     let (jobs, jobs_receiver) = channel();
     let (background, background_receiver) = channel();
+    let (luthier, luthier_receiver) = channel();
     let front = Front {
       jobs,
       background,
+      luthier,
       ..front()
     };
     front.send(Request::CountUpdates);
@@ -3398,7 +3407,8 @@ mod tests {
       id: "kick".into(),
       formats: None,
     });
-    assert_eq!(background_receiver.try_iter().count(), 2);
+    assert_eq!(background_receiver.try_iter().count(), 1);
+    assert_eq!(luthier_receiver.try_iter().count(), 1);
     let planned: Vec<Request> = jobs_receiver.try_iter().collect();
     assert!(matches!(planned.as_slice(), [Request::Plan { .. }]));
   }
@@ -4160,8 +4170,7 @@ mod tests {
   #[test]
   fn updates_are_not_counted_from_lists_still_to_be_refreshed() {
     let (_, _, asked) = started();
-    let asked: Vec<Request> = asked.try_iter().collect();
-    assert!(matches!(asked.as_slice(), [Request::NewerLuthier]));
+    assert_eq!(asked.try_iter().count(), 0);
   }
 
   /// How often the updates are counted once the lists were looked at, with
@@ -4503,5 +4512,23 @@ mod tests {
     assert_eq!(counts(), 0, "the second still runs");
     apply(&ui, refreshed(second), &front);
     assert_eq!(counts(), 1);
+  }
+
+  #[test]
+  fn looking_for_a_newer_luthier_holds_back_no_count_of_the_updates() {
+    let ui = window(960);
+    let (background, counted) = channel();
+    let (luthier, looked) = channel();
+    let front = Front {
+      background,
+      luthier,
+      ..front()
+    };
+    start(&ui, &front);
+    apply(&ui, Answer::Ready { generation: 1 }, &front);
+    let counted: Vec<Request> = counted.try_iter().collect();
+    assert!(matches!(counted.as_slice(), [Request::CountUpdates]));
+    let looked: Vec<Request> = looked.try_iter().collect();
+    assert!(matches!(looked.as_slice(), [Request::NewerLuthier]));
   }
 }
