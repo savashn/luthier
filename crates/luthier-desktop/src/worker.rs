@@ -195,6 +195,8 @@ pub enum Answer {
   Settings {
     locations: Result<Vec<LocationSummary>>,
     formats: Result<Option<Vec<Format>>>,
+    /// The formats were changed, rather than read or a location changed.
+    formats_set: bool,
     /// The change asked for: made, or refused and why. `None` when the
     /// settings were only read.
     change: Option<std::result::Result<(), String>>,
@@ -942,10 +944,12 @@ fn settings(options: &Options, request: Request) -> Answer {
       return Answer::Settings {
         locations: Err(e),
         formats: Ok(None),
+        formats_set: false,
         change: changing.then_some(Err(message)),
       };
     }
   };
+  let of_formats = matches!(request, Request::SetFormats { .. });
   let change = match request {
     Request::SetLocation {
       kind,
@@ -958,6 +962,7 @@ fn settings(options: &Options, request: Request) -> Answer {
   Answer::Settings {
     locations: storage.show(),
     formats: storage.formats(),
+    formats_set: of_formats && matches!(change, Some(Ok(()))),
     change: change.map(|made| made.map_err(|e| e.to_string())),
   }
 }
@@ -1167,6 +1172,7 @@ mod tests {
       locations,
       formats,
       change,
+      ..
     }) = answers
       .into_iter()
       .find(|a| matches!(a, Answer::Settings { .. }))
@@ -1963,5 +1969,31 @@ mod tests {
       formats: Some(BTreeSet::from([Format::Clap])),
     });
     assert_eq!(change, Some(Ok(())));
+  }
+
+  /// Whether the answer to `request` says that the formats were changed.
+  fn formats_set(request: Request) -> bool {
+    let root = tempfile::tempdir().unwrap();
+    ask(options(root.path()), vec![request])
+      .iter()
+      .any(|answer| {
+        matches!(
+          answer,
+          Answer::Settings {
+            formats_set: true,
+            ..
+          }
+        )
+      })
+  }
+
+  #[test]
+  fn a_change_of_the_formats_is_told_from_any_other() {
+    assert!(formats_set(Request::SetFormats { formats: None }));
+    assert!(!formats_set(Request::Settings));
+    assert!(!formats_set(Request::SetLocation {
+      kind: LocationKind::Cache,
+      path: None,
+    }));
   }
 }

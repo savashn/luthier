@@ -23,7 +23,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -130,6 +130,9 @@ struct Front {
   selected: Arc<Mutex<Selected>>,
   pending: Arc<Mutex<Option<Pending>>>,
   rows: Arc<Mutex<Rows>>,
+  /// The page was opened since the formats of the Settings page were ticked
+  /// as they are saved.
+  ticks_due: Arc<AtomicBool>,
   /// Shown beside the status, so a window reading a scratch root says so.
   location: Arc<str>,
 }
@@ -201,6 +204,7 @@ fn main() -> Result<(), slint::PlatformError> {
     selected: Arc::default(),
     pending: Arc::default(),
     rows: Arc::default(),
+    ticks_due: Arc::default(),
     location: match &args.root {
       Some(root) => format!("reading {}", root.display()).into(),
       None => "".into(),
@@ -620,8 +624,8 @@ fn set_status(ui: &AppWindow, front: &Front, status: &str) {
   ui.set_status(shown.into());
 }
 
-/// Takes the rows of the page just left off the one just opened, whose own
-/// may be a while: finding updates can need the network.
+/// Makes ready for the page just opened. The rows of the one just left go at
+/// once, since its own may be a while: finding updates can need the network.
 fn clear_page(ui: &AppWindow, front: &Front) {
   set_rows(ui, front, Vec::new(), "");
   ui.set_loading(true);
@@ -629,6 +633,7 @@ fn clear_page(ui: &AppWindow, front: &Front) {
   if let Ok(mut rows) = front.rows.lock() {
     *rows = Rows::default();
   }
+  front.ticks_due.store(true, Ordering::SeqCst);
 }
 
 /// Asks for what the current page lists. An empty search lists every
@@ -827,6 +832,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
     Answer::Settings {
       locations,
       formats,
+      formats_set,
       change,
     } => {
       match locations {
@@ -853,9 +859,13 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       }
       if let Ok(formats) = formats {
         let has = |format: Format| formats.as_ref().is_none_or(|f| f.contains(&format));
-        ui.set_pref_clap(has(Format::Clap));
-        ui.set_pref_vst3(has(Format::Vst3));
-        ui.set_pref_lv2(has(Format::Lv2));
+        // Ticks not saved yet are the user's: another change of the
+        // settings, or a job that ended, does not take them back.
+        if front.ticks_due.swap(false, Ordering::SeqCst) || formats_set {
+          ui.set_pref_clap(has(Format::Clap));
+          ui.set_pref_vst3(has(Format::Vst3));
+          ui.set_pref_lv2(has(Format::Lv2));
+        }
         ui.set_pref_text(
           match &formats {
             None => "Now: every format a package offers.".to_owned(),
@@ -1991,6 +2001,7 @@ mod tests {
       selected: Arc::default(),
       pending: Arc::default(),
       rows: Arc::default(),
+      ticks_due: Arc::default(),
       location: "".into(),
     }
   }
@@ -2121,6 +2132,7 @@ mod tests {
     Answer::Settings {
       locations: Ok(Vec::new()),
       formats: Ok(None),
+      formats_set: false,
       change,
     }
   }
@@ -3160,6 +3172,7 @@ mod tests {
         available: true,
       }]),
       formats: Ok(None),
+      formats_set: false,
       change,
     }
   }
@@ -4015,5 +4028,56 @@ mod tests {
     let (ui, front) = second_opened();
     list(&ui, &front, &ids(&["a", "c"]));
     assert_eq!(ui.get_area(), Area::List);
+  }
+
+  /// The settings as read, with every format saved.
+  fn settings_with(formats_set: bool, change: Option<std::result::Result<(), String>>) -> Answer {
+    Answer::Settings {
+      locations: Ok(Vec::new()),
+      formats: Ok(None),
+      formats_set,
+      change,
+    }
+  }
+
+  /// The Settings page, with LV2 unticked and not saved.
+  fn unticking_a_format() -> (AppWindow, Front) {
+    let ui = window(960);
+    let front = front();
+    ui.set_page(Page::Settings);
+    clear_page(&ui, &front);
+    apply(&ui, settings_with(false, None), &front);
+    assert!(ui.get_pref_lv2(), "every format is ticked");
+    ui.set_pref_lv2(false);
+    (ui, front)
+  }
+
+  #[test]
+  fn a_format_unticked_stays_so_when_the_settings_are_read_again() {
+    let (ui, front) = unticking_a_format();
+    apply(&ui, settings_with(false, None), &front);
+    assert!(!ui.get_pref_lv2());
+  }
+
+  #[test]
+  fn a_format_unticked_stays_so_when_a_location_is_set() {
+    let (ui, front) = unticking_a_format();
+    apply(&ui, settings_with(false, Some(Ok(()))), &front);
+    assert!(!ui.get_pref_lv2());
+  }
+
+  #[test]
+  fn the_formats_saved_are_ticked_once_they_are_changed() {
+    let (ui, front) = unticking_a_format();
+    apply(&ui, settings_with(true, Some(Ok(()))), &front);
+    assert!(ui.get_pref_lv2());
+  }
+
+  #[test]
+  fn the_formats_saved_are_ticked_when_the_page_is_opened_again() {
+    let (ui, front) = unticking_a_format();
+    clear_page(&ui, &front);
+    apply(&ui, settings_with(false, None), &front);
+    assert!(ui.get_pref_lv2());
   }
 }

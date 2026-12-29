@@ -40,6 +40,8 @@ about.
 - In the desktop app the list keeps its place, and the package selected, when
   an install, an upgrade or a refresh ends. It went back to its first row,
   and the details to another package.
+- On the desktop app's Settings page, formats ticked and not yet saved stay so
+  when a location is changed or a job ends.
 - In the desktop app a click on an empty part of the window no longer stops
   what is being typed in the search field, and a confirmation is no longer
   covered by a filter's list of choices left open, which took its answer.
