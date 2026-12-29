@@ -4216,4 +4216,35 @@ mod tests {
     send(&ui, Key::F1);
     assert!(ui.get_help_open());
   }
+
+  #[test]
+  fn the_keys_still_work_after_home_scrolls_a_value_away() {
+    for home in [SharedString::from("g"), Key::Home.into()] {
+      std::thread::spawn(move || {
+        let (ui, _) = copying_window();
+        ui.window().set_size(PhysicalSize::new(960, 240));
+        for _ in 0..4 {
+          send(&ui, Key::Tab);
+          i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        }
+        assert!(ui.get_detail_scroll() < 0.0);
+        send(&ui, home);
+        assert_eq!(ui.get_detail_scroll(), 0.0);
+        send(&ui, Key::Escape);
+        assert_eq!(ui.get_area(), Area::List);
+      })
+      .join()
+      .unwrap();
+    }
+  }
+
+  #[test]
+  fn scrolling_with_the_keys_leaves_a_value_in_view_its_selection() {
+    let (ui, _) = copying_window();
+    send(&ui, "j");
+    assert_eq!(ui.get_detail_scroll(), -40.0);
+    // Still the value's own: it extends what is selected.
+    shift(&ui, Key::DownArrow);
+    assert_eq!(ui.get_detail_scroll(), -40.0);
+  }
 }

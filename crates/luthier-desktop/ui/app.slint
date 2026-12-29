@@ -595,10 +595,6 @@ export component AppWindow inherits Window {
     changed scrolled-bottom => { Scrolled.bottom = root.scrolled-bottom; }
 
     function scroll-detail(by: length) {
-        // The next key may come before what is scrolled away is noticed.
-        if !detail-scope.has-focus {
-            detail-scope.focus();
-        }
         detail-view.content-y = min(0px, max(detail-view.content-y - by,
             detail-view.visible-height - detail-view.content-height));
     }
