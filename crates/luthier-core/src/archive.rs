@@ -164,12 +164,17 @@ pub fn extract(
   let reader = BufReader::new(file);
   let mut extractor = SafeExtractor::new(destination, limits);
 
+  // Both formats may be several compressed members end to end, which `tar`
+  // reads as one; a decoder for the first alone would drop the rest.
   match declared {
     ArchiveFormat::TarGz => {
-      tar_archive::extract(flate2::read::GzDecoder::new(reader), &mut extractor)?;
+      tar_archive::extract(flate2::read::MultiGzDecoder::new(reader), &mut extractor)?;
     }
     ArchiveFormat::TarXz => {
-      tar_archive::extract(liblzma::read::XzDecoder::new(reader), &mut extractor)?;
+      tar_archive::extract(
+        liblzma::read::XzDecoder::new_multi_decoder(reader),
+        &mut extractor,
+      )?;
     }
     ArchiveFormat::Zip => {
       zip_archive::extract(reader, &mut extractor)?;

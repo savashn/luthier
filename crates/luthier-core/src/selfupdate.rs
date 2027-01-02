@@ -986,6 +986,11 @@ fn install_package(package: &PackageInstall, files: &[PackageFile]) -> Result<()
   })?;
   match status.code() {
     _ if status.success() => Ok(()),
+    Some(code)
+      if package.manager.first().is_some_and(|m| m == "zypper") && zypper_installed(code) =>
+    {
+      Ok(())
+    }
     Some(code) if changed_file(code, files.len()).is_some() => {
       let index = changed_file(code, files.len()).expect("just checked");
       Err(Error::SelfUpdate(SelfUpdateError::ChangedBeforeInstall {
@@ -1003,6 +1008,14 @@ fn install_package(package: &PackageInstall, files: &[PackageFile]) -> Result<()
       code,
     })),
   }
+}
+
+/// Whether zypper's status says the packages went in and something else is
+/// worth knowing: a reboot (102) or a restart of zypper (103) is wanted, a
+/// repository could not be refreshed and was skipped (106), or a package's
+/// script failed after its files were placed (107). zypper has printed which.
+fn zypper_installed(code: i32) -> bool {
+  matches!(code, 102 | 103 | 106 | 107)
 }
 
 /// Which of `count` files the status [`INSTALL_AS_ROOT`] exited with says

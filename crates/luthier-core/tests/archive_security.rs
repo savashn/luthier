@@ -1048,3 +1048,98 @@ fn a_bare_file_is_placed_whole_without_special_bits() {
   }
   sandbox.assert_nothing_escaped();
 }
+
+// ------------------------------------------- what the readers do themselves --
+
+#[test]
+fn a_7z_bomb_stops_at_the_entry_that_was_refused() {
+  // One compression block per file, each larger than the limit. Skipping to
+  // the next block instead of stopping wrote a limit's worth for every one.
+  let sandbox = Sandbox::new();
+  let big = vec![0u8; 2 << 20];
+  let names = ["f0", "f1", "f2"];
+  let entries: Vec<SevenZEntry> = names.iter().map(|n| SevenZEntry::file(n, &big)).collect();
+  match sandbox.extract_7z(&entries) {
+    Err(ArchiveError::EntryTooLarge { name, .. }) => assert_eq!(name, "f0"),
+    other => panic!("expected the first entry to be refused, got {other:?}"),
+  }
+  assert_eq!(list_tree(&sandbox.dest), ["f0"]);
+  sandbox.assert_nothing_escaped();
+}
+
+#[test]
+fn a_tar_metadata_bomb_is_refused_before_it_is_read_into_memory() {
+  for kind in [
+    EntryType::GNULongName,
+    EntryType::GNULongLink,
+    EntryType::XHeader,
+  ] {
+    let sandbox = Sandbox::new();
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_size(8 << 20);
+    header.set_path("././@LongLink").unwrap_or_default();
+    header.set_cksum();
+    builder
+      .append(&header, std::io::Read::take(std::io::repeat(b'a'), 8 << 20))
+      .unwrap();
+    let bytes = gzip(&builder.into_inner().unwrap());
+    let archive = write_file(&sandbox.archives, "payload.tar.gz", &bytes);
+    match sandbox.run(&archive, ArchiveFormat::TarGz) {
+      Err(ArchiveError::Corrupt(reason)) => {
+        assert!(reason.contains("records describing one entry"), "{reason}");
+      }
+      other => panic!("expected {kind:?} to be refused, got {other:?}"),
+    }
+    sandbox.assert_nothing_escaped();
+  }
+}
+
+#[test]
+fn a_sparse_file_in_the_pax_format_is_refused() {
+  let sandbox = Sandbox::new();
+  let mut builder = tar::Builder::new(Vec::new());
+  builder
+    .append_pax_extensions([
+      ("GNU.sparse.major", b"1".as_slice()),
+      ("GNU.sparse.name", b"plug/foo.clap"),
+    ])
+    .unwrap();
+  let mut header = tar::Header::new_ustar();
+  header.set_size(4);
+  header.set_mode(0o644);
+  builder
+    .append_data(
+      &mut header,
+      "plug/GNUSparseFile.1/foo.clap",
+      b"1\n0\n".as_slice(),
+    )
+    .unwrap();
+  let bytes = gzip(&builder.into_inner().unwrap());
+  let archive = write_file(&sandbox.archives, "payload.tar.gz", &bytes);
+  assert_unsafe(
+    sandbox.run(&archive, ArchiveFormat::TarGz),
+    UnsafeEntry::SpecialFile,
+  );
+  assert!(list_tree(&sandbox.dest).is_empty());
+}
+
+#[test]
+fn a_tar_compressed_in_several_members_is_read_to_its_end() {
+  let tar = build_tar(&[
+    TarEntry::file("a.sfz", b"first"),
+    TarEntry::file("b.sfz", b"second"),
+  ]);
+  // A header and one block of data: the first member ends between entries.
+  let (head, tail) = tar.split_at(1024);
+  let members: [(ArchiveFormat, fn(&[u8]) -> Vec<u8>); 2] =
+    [(ArchiveFormat::TarGz, gzip), (ArchiveFormat::TarXz, xz)];
+  for (format, compress) in members {
+    let sandbox = Sandbox::new();
+    let bytes = [compress(head), compress(tail)].concat();
+    let archive = write_file(&sandbox.archives, "payload", &bytes);
+    sandbox.run(&archive, format).unwrap();
+    assert_eq!(list_tree(&sandbox.dest), ["a.sfz", "b.sfz"]);
+  }
+}

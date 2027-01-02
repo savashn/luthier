@@ -94,7 +94,9 @@ install_luthier() {
   tar xzf "$tmp/$asset" -C "$tmp"
   set -- "$tmp"/luthier-*/
   src=$1
-  [ -x "$src/luthier" ] || die "the tarball does not have the expected layout"
+  # Not -x: where /tmp is mounted noexec that is false of every file, and
+  # nothing here runs it.
+  [ -f "$src/luthier" ] || die "the tarball does not have the expected layout"
 
   install -Dm755 "$src/luthier" "$bin"
   install -Dm644 "$src/luthier.1" "$man"

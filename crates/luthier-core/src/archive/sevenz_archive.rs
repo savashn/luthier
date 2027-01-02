@@ -9,6 +9,7 @@
 
 use super::safe::{SafeExtractor, claimed_mode};
 use crate::error::ArchiveError;
+use sevenz_rust2::EntryDecision;
 use std::io::{Read, Seek};
 
 /// 7z stores Windows attributes; an archive written on a unix-like system
@@ -30,11 +31,12 @@ pub fn extract<R: Read + Seek>(
   let mut archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::empty())
     .map_err(|e| reader_error("cannot open 7z", e))?;
 
-  // The reader hands each entry to this closure in archive order. Returning
-  // an error stops the walk, which is what makes a refusal abort the whole
-  // extraction rather than skipping one entry.
+  // The reader hands each entry to this closure in archive order. A refusal
+  // answers `Stop`, which ends the walk. `for_each_entries` has only a bool
+  // to say it with, and `false` there skips to the next compression block:
+  // a bomb with one file per block then wrote every one of them.
   let mut failure: Option<ArchiveError> = None;
-  let result = archive.for_each_entries(|entry, rest| {
+  let result = archive.for_each_entries_with_decision(|entry, rest| {
     let name = entry.name().to_owned();
     let attributes = entry.windows_attributes();
 
@@ -45,7 +47,7 @@ pub fn extract<R: Read + Seek>(
     // special file: refusing a type that is unclear beats guessing it.
     if let Err(refusal) = extractor.check_type(&name, claimed_mode(attributes)) {
       failure = Some(refusal);
-      return Ok(false);
+      return Ok(EntryDecision::Stop);
     }
     let mode = unix_mode(attributes);
 
@@ -56,10 +58,10 @@ pub fn extract<R: Read + Seek>(
     };
 
     match outcome {
-      Ok(()) => Ok(true),
+      Ok(()) => Ok(EntryDecision::Continue),
       Err(e) => {
         failure = Some(e);
-        Ok(false)
+        Ok(EntryDecision::Stop)
       }
     }
   });

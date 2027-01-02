@@ -483,7 +483,7 @@ impl Downloader {
     // say so, and only the final checksum can confirm it. Anything else about
     // it — which URL wrote it, how old it is — is not worth trusting, because
     // the checksum settles it either way.
-    let mut fresh_only = false;
+    let mut restarted = false;
     let mut last: Option<Error> = None;
 
     for attempt in 0..self.attempts {
@@ -493,12 +493,7 @@ impl Downloader {
         tokio::time::sleep(backoff).await;
       }
 
-      let resume_from = if fresh_only {
-        let _ = fsutil::remove_any(temporary);
-        0
-      } else {
-        resumable_bytes(temporary)
-      };
+      let resume_from = resumable_bytes(temporary);
 
       match self
         .fetch_http(url, temporary, resume_from, expected_size, progress)
@@ -510,13 +505,27 @@ impl Downloader {
           // clean attempt, and exactly one — a second failure is upstream's.
           // With no attempt left, the mismatch is the answer, and `fetch`
           // deletes the bytes, so the next command starts clean.
-          if &actual != expected && resume_from > 0 && !fresh_only && attempt + 1 < self.attempts {
+          if &actual != expected && resume_from > 0 && !restarted && attempt + 1 < self.attempts {
             tracing::warn!(url = %url, "resumed download failed verification; starting over");
-            fresh_only = true;
+            fsutil::remove_any(temporary)?;
+            restarted = true;
             last = None;
             continue;
           }
           return Ok((actual, bytes));
+        }
+        // Nothing after the bytes on disk: a run stopped between the last
+        // byte and the move into the cache, or the file is not this one.
+        Err(Error::Download(DownloadError::HttpStatus { status: 416, .. })) if resume_from > 0 => {
+          let (hasher, bytes) = hash_partial(temporary)?;
+          let actual = Sha256Hash::from_bytes(hasher.finalize().into());
+          if &actual == expected || restarted || attempt + 1 == self.attempts {
+            return Ok((actual, bytes));
+          }
+          tracing::warn!(url = %url, "the partial download is not this artifact; starting over");
+          fsutil::remove_any(temporary)?;
+          restarted = true;
+          last = None;
         }
         Err(e) => {
           if !is_retryable(&e) {
@@ -547,6 +556,15 @@ impl Downloader {
       }));
     }
 
+    // The digest has to cover the whole file, so the bytes already on disk
+    // are hashed first, and before the request: gigabytes of them take longer
+    // on a slow disk than a server waits for its answer to be read.
+    let already = if resume_from > 0 {
+      Some(hash_partial(temporary)?)
+    } else {
+      None
+    };
+
     let mut request = self.client(url)?.get(url.clone());
     if resume_from > 0 {
       request = request.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
@@ -576,27 +594,20 @@ impl Downloader {
       .content_length()
       .map(|len| len + if resumed { resume_from } else { 0 })
       .or(expected_size);
+    // Refused on what the server says, before gigabytes are fetched to find
+    // the same out.
+    if response.content_length().is_some() && total.is_some_and(|total| total > ceiling) {
+      return Err(Error::Download(DownloadError::TooLarge {
+        url: url.to_string(),
+        limit: ceiling,
+      }));
+    }
     let mut progress = Started::new(progress, file_label(url), total);
 
     let mut hasher = Sha256::new();
     let mut written = 0u64;
-    let mut file = if resumed {
-      // The digest has to cover the whole file, so the bytes already on disk
-      // are hashed before the new ones arrive — a piece at a time: a
-      // library resumed after a reboot can have gigabytes there.
-      let mut existing =
-        std::fs::File::open(temporary).map_err(|e| Error::io("read", temporary, e))?;
-      let mut buffer = vec![0u8; 1 << 20];
-      loop {
-        let n = existing
-          .read(&mut buffer)
-          .map_err(|e| Error::io("read", temporary, e))?;
-        if n == 0 {
-          break;
-        }
-        hasher.update(&buffer[..n]);
-        written += n as u64;
-      }
+    let mut file = if let Some(already) = already.filter(|_| resumed) {
+      (hasher, written) = already;
       progress.advance(written);
       std::fs::OpenOptions::new()
         .append(true)
@@ -681,6 +692,25 @@ fn resumable_bytes(temporary: &Path) -> u64 {
     .filter(|m| m.is_file())
     .map(|m| m.len())
     .unwrap_or(0)
+}
+
+/// The digest so far, and the length, of a partial download — read a piece at
+/// a time: a library resumed after a reboot can have gigabytes there.
+fn hash_partial(path: &Path) -> Result<(Sha256, u64)> {
+  let mut file = std::fs::File::open(path).map_err(|e| Error::io("read", path, e))?;
+  let mut hasher = Sha256::new();
+  let mut length = 0u64;
+  let mut buffer = vec![0u8; 1 << 20];
+  loop {
+    let n = file
+      .read(&mut buffer)
+      .map_err(|e| Error::io("read", path, e))?;
+    if n == 0 {
+      return Ok((hasher, length));
+    }
+    hasher.update(&buffer[..n]);
+    length += n as u64;
+  }
 }
 
 /// Whether trying again could plausibly produce a different answer.
@@ -1116,10 +1146,86 @@ mod tests {
     assert_eq!(std::fs::read(&fetched.path).unwrap(), payload);
   }
 
+  /// A server with nothing past the end of `body`, as a release host is.
+  async fn ranged_server(body: Vec<u8>) -> wiremock::MockServer {
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+      .respond_with(move |request: &Request| {
+        let from = request
+          .headers
+          .get("range")
+          .and_then(|v| v.to_str().ok())
+          .and_then(|v| v.strip_prefix("bytes="))
+          .and_then(|v| v.trim_end_matches('-').parse::<usize>().ok());
+        match from {
+          Some(start) if start < body.len() => {
+            ResponseTemplate::new(206).set_body_bytes(&body[start..])
+          }
+          Some(_) => ResponseTemplate::new(416),
+          None => ResponseTemplate::new(200).set_body_bytes(&body[..]),
+        }
+      })
+      .mount(&server)
+      .await;
+    server
+  }
+
+  #[tokio::test]
+  async fn a_partial_file_that_is_already_whole_is_not_fetched_again() {
+    // Killed between the last byte and the move into the cache.
+    let payload = b"the real artifact".to_vec();
+    let expected = digest_of(&payload);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(format!("{expected}.part")), &payload).unwrap();
+    let server = ranged_server(payload.clone()).await;
+    let url = Url::parse(&format!("{}/a.zip", server.uri())).unwrap();
+
+    let fetched = Downloader::new(dir.path())
+      .fetch(&url, &expected, None, &mut NoProgress)
+      .await
+      .unwrap();
+    assert_eq!(std::fs::read(&fetched.path).unwrap(), payload);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_stale_partial_file_longer_than_the_artifact_costs_one_restart() {
+    let payload = b"the real artifact".to_vec();
+    let expected = digest_of(&payload);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(format!("{expected}.part")), [0u8; 64]).unwrap();
+    let server = ranged_server(payload.clone()).await;
+    let url = Url::parse(&format!("{}/a.zip", server.uri())).unwrap();
+
+    let fetched = Downloader::new(dir.path())
+      .fetch(&url, &expected, None, &mut NoProgress)
+      .await
+      .unwrap();
+    assert_eq!(std::fs::read(&fetched.path).unwrap(), payload);
+  }
+
+  #[tokio::test]
+  async fn a_response_announced_as_too_large_is_refused_before_it_is_read() {
+    let payload = vec![7u8; 4096];
+    let dir = tempfile::tempdir().unwrap();
+    let server = ranged_server(payload.clone()).await;
+    let url = Url::parse(&format!("{}/a.zip", server.uri())).unwrap();
+    let err = Downloader::new(dir.path())
+      .max_bytes(1024)
+      .fetch(&url, &digest_of(&payload), None, &mut NoProgress)
+      .await
+      .unwrap_err();
+    assert!(
+      matches!(err, Error::Download(DownloadError::TooLarge { .. })),
+      "{err}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+  }
+
   #[tokio::test]
   async fn a_download_that_fails_partway_still_finishes_its_progress() {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use std::io::{Read, Write};
 
     #[derive(Default)]
     struct Recorder {
@@ -1136,16 +1242,19 @@ mod tests {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-      .and(path("/big"))
-      .respond_with(ResponseTemplate::new(200).set_body_bytes(b"more than four".to_vec()))
-      .mount(&server)
-      .await;
+    // Says no length, so that it is too long is found while streaming: one
+    // that says so is refused before it starts.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    std::thread::spawn(move || {
+      let (mut connection, _) = server.accept().unwrap();
+      let _ = connection.read(&mut [0u8; 4096]);
+      let _ = connection.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nmore than four");
+    });
 
     // Past the ceiling once the body is streaming, after `start`.
     let downloader = Downloader::new(dir.path().join("cache")).max_bytes(4);
-    let url = Url::parse(&format!("{}/big", server.uri())).unwrap();
+    let url = Url::parse(&format!("http://{address}/big")).unwrap();
     let mut progress = Recorder::default();
     let err = downloader
       .fetch(&url, &digest_of(b"more than four"), None, &mut progress)

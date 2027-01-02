@@ -436,7 +436,9 @@ async fn cmd_hash_url(url: &str) -> Result<bool, Box<dyn std::error::Error>> {
 
   let parsed = url::Url::parse(url)?;
   let scratch = tempdir()?;
-  let downloader = Downloader::new(scratch.path());
+  // No size is declared yet, and a library can be larger than what the
+  // manager allows a file that declares none (CrocellKit is 5.26 GiB).
+  let downloader = Downloader::new(scratch.path()).max_bytes(64 << 30);
 
   // The digest is what we are trying to find out, so the first attempt is
   // expected to "fail" verification and report the real value.
@@ -500,7 +502,7 @@ fn cmd_inspect(
     &declared,
     &file_name,
     destination.path(),
-    archive::ExtractLimits::default(),
+    archive::ExtractLimits::for_download(std::fs::metadata(archive_path)?.len()),
   )?;
 
   println!("Format: {declared}");
