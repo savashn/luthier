@@ -187,7 +187,8 @@ impl Layout {
     let home = dirs::home_dir().ok_or(LayoutError::NoHome)?;
     let xdg = |var: &str, fallback: &str| -> PathBuf {
       match std::env::var_os(var) {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
+        // The XDG specification: a relative path is invalid and ignored.
+        Some(value) if Path::new(&value).is_absolute() => PathBuf::from(value),
         _ => home.join(fallback),
       }
     };
@@ -256,8 +257,12 @@ impl Layout {
   /// installed. A caller that wants them opts in with
   /// [`Layout::with_system_roots`], or with
   /// [`Layout::rooted_seeing_the_machine`].
+  ///
+  /// Made absolute: the state records the paths below it, and they must name
+  /// the same files whatever directory the next command runs in.
   pub fn rooted_at(root: impl AsRef<Path>) -> Self {
     let root = root.as_ref();
+    let root = &std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let data = root.join("share/luthier");
     Self {
       state: data.join("state"),
@@ -282,6 +287,7 @@ impl Layout {
   /// as everywhere: it says where the hosts on this machine look.
   pub fn rooted_seeing_the_machine(root: impl AsRef<Path>) -> Self {
     let root = root.as_ref();
+    let root = &std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     Self::rooted_at(root).with_system_roots(Self::default_system_roots(root))
   }
 
@@ -663,9 +669,16 @@ pub struct SearchPath {
 /// `CLAP_PATH` and `VST3_PATH` add to the conventional locations, so the new
 /// root is all they need.
 ///
+/// `lookup` reads the environment: the Nix profiles hang off `HOME` and
+/// `USER`, and an `LV2_PATH` already set is where the user's hosts look now.
+///
 /// Empty when plugins are where hosts already look.
-pub fn search_path(home: &Layout, located: &Layout) -> SearchPath {
-  let conventional = Layout::system_roots_from(|_| None, None);
+pub fn search_path(
+  home: &Layout,
+  located: &Layout,
+  lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> SearchPath {
+  let conventional = Layout::system_roots_from(lookup, None);
   let mut set = Vec::new();
 
   for (format, var) in [
@@ -685,7 +698,7 @@ pub fn search_path(home: &Layout, located: &Layout) -> SearchPath {
       paths.extend(usual.map(Path::to_path_buf));
       paths.extend(conventional.get(&format).cloned().unwrap_or_default());
     }
-    let joined = paths
+    let joined = dedup_preserving_order(paths)
       .iter()
       .map(|p| p.display().to_string())
       .collect::<Vec<_>>()
@@ -984,13 +997,16 @@ mod tests {
   #[test]
   fn a_relocated_plugin_root_is_put_on_the_search_path() {
     let home = Layout::rooted_at("/home/u");
-    assert!(search_path(&home, &home).set.is_empty());
+    assert!(search_path(&home, &home, |_| None).set.is_empty());
 
     let located = home.clone().with_locations(&Locations {
       plugins: Some("/mnt/ext/plugins".into()),
       ..Locations::default()
     });
-    let set: BTreeMap<String, String> = search_path(&home, &located).set.into_iter().collect();
+    let set: BTreeMap<String, String> = search_path(&home, &located, |_| None)
+      .set
+      .into_iter()
+      .collect();
     assert_eq!(set["CLAP_PATH"], "/mnt/ext/plugins/clap");
     assert_eq!(set["VST3_PATH"], "/mnt/ext/plugins/vst3");
     // LV2_PATH replaces a host's default, so ~/.lv2 is listed again.
@@ -999,6 +1015,29 @@ mod tests {
       "{}",
       set["LV2_PATH"]
     );
+
+    // What the user's hosts search now is kept: their Nix profile, or the
+    // LV2_PATH they already had.
+    let lv2 = |vars: &'static [(&str, &str)]| {
+      search_path(&home, &located, env(vars))
+        .set
+        .into_iter()
+        .find(|(var, _)| var == "LV2_PATH")
+        .unwrap()
+        .1
+    };
+    assert!(lv2(&[("HOME", "/home/u")]).contains("/home/u/.nix-profile/lib/lv2"));
+    assert_eq!(
+      lv2(&[("LV2_PATH", "/mnt/ext/plugins/lv2:/opt/lv2")]),
+      "/mnt/ext/plugins/lv2:/home/u/.lv2:/opt/lv2"
+    );
+  }
+
+  #[test]
+  fn a_relative_root_does_not_depend_on_where_the_next_command_runs() {
+    let layout = Layout::rooted_at("relative");
+    assert!(layout.state_file().is_absolute());
+    assert!(layout.plugin_root(&Format::Clap).unwrap().is_absolute());
   }
 
   #[test]

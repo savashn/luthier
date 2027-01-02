@@ -1133,11 +1133,11 @@ fn a_tar_compressed_in_several_members_is_read_to_its_end() {
   ]);
   // A header and one block of data: the first member ends between entries.
   let (head, tail) = tar.split_at(1024);
-  let members: [(ArchiveFormat, fn(&[u8]) -> Vec<u8>); 2] =
-    [(ArchiveFormat::TarGz, gzip), (ArchiveFormat::TarXz, xz)];
-  for (format, compress) in members {
+  for (format, bytes) in [
+    (ArchiveFormat::TarGz, [gzip(head), gzip(tail)].concat()),
+    (ArchiveFormat::TarXz, [xz(head), xz(tail)].concat()),
+  ] {
     let sandbox = Sandbox::new();
-    let bytes = [compress(head), compress(tail)].concat();
     let archive = write_file(&sandbox.archives, "payload", &bytes);
     sandbox.run(&archive, format).unwrap();
     assert_eq!(list_tree(&sandbox.dest), ["a.sfz", "b.sfz"]);

@@ -207,7 +207,7 @@ impl SystemPlugins {
       } else {
         VENDOR_DEPTH
       };
-      walk(root, extension, depth, &mut BTreeSet::new(), &mut |path| {
+      for path in walk(root, extension, depth) {
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
           found
             .entry((format.clone(), name.to_string()))
@@ -217,7 +217,7 @@ impl SystemPlugins {
               path,
             });
         }
-      });
+      }
     }
     Self { found }
   }
@@ -300,46 +300,53 @@ fn on_system(layout: &Layout, format: &Format, name: &str) -> Vec<PathBuf> {
   SystemPlugins::of(layout).copies_of(layout, format, name)
 }
 
-/// Calls `found` for each plugin under `dir` with `extension`, in name
-/// order, following plain folders `depth` levels down.
+/// Every plugin under `root` with `extension`, in name order, following
+/// plain folders `depth` levels down.
 ///
 /// Links are followed, since a Nix profile is made of them, but no folder
 /// twice: `visited` holds where each one really is, so a link back up the
-/// tree ends at once instead of at the depth. One set per root — two roots
-/// reaching one folder are two places a host finds what is in it.
-fn walk(
-  dir: &Path,
-  extension: &str,
-  depth: usize,
-  visited: &mut BTreeSet<PathBuf>,
-  found: &mut impl FnMut(PathBuf),
-) {
-  if !visited.insert(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())) {
-    return;
-  }
-  let Ok(entries) = std::fs::read_dir(dir) else {
-    return;
-  };
-  // Sorted: what is found, and in which order, must not depend on the
-  // order a filesystem lists a directory in.
-  let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-  paths.sort();
-  for path in paths {
-    let hidden = path
-      .file_name()
-      .is_some_and(|n| n.to_string_lossy().starts_with('.'));
-    if hidden {
-      continue;
-    }
-    if path.extension().and_then(|e| e.to_str()) == Some(extension) {
-      // A link to nothing is no plugin a host loads.
-      if path.exists() {
-        found(path);
+/// tree ends at once instead of at the depth. Level by level, so a folder
+/// reached twice is read where it is nearest the top: read first through a
+/// link at the bottom, its own folders would be past the depth and never
+/// searched. One set per root — two roots reaching one folder are two places
+/// a host finds what is in it.
+fn walk(root: &Path, extension: &str, depth: usize) -> Vec<PathBuf> {
+  let mut visited = BTreeSet::new();
+  let mut found = Vec::new();
+  let mut level = vec![root.to_path_buf()];
+  for remaining in (0..=depth).rev() {
+    let mut below = Vec::new();
+    for dir in level {
+      if !visited.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) {
+        continue;
       }
-    } else if depth > 0 && path.is_dir() {
-      walk(&path, extension, depth - 1, visited, found);
+      let Ok(entries) = std::fs::read_dir(&dir) else {
+        continue;
+      };
+      for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        let hidden = path
+          .file_name()
+          .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if hidden {
+          continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) == Some(extension) {
+          // A link to nothing is no plugin a host loads.
+          if path.exists() {
+            found.push(path);
+          }
+        } else if remaining > 0 && path.is_dir() {
+          below.push(path);
+        }
+      }
     }
+    // Sorted: what is found, and which of two links to one folder it is
+    // found through, must not depend on the order a filesystem lists in.
+    below.sort();
+    level = below;
   }
+  found.sort();
+  found
 }
 
 /// The first place any of `rules` matches, managed roots before system ones.
@@ -858,6 +865,19 @@ detect = [{ format = "vst3", name = "DrumCraker.vst3" }]
     assert_eq!(
       on_system(&layout, &Format::Vst3, "Diva.vst3"),
       [managed.join("u-he/Diva.vst3")]
+    );
+  }
+
+  #[test]
+  fn a_folder_linked_from_the_depth_limit_is_still_searched_from_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("A/B")).unwrap();
+    std::fs::create_dir_all(root.join("Vendor/Suite/Kit.vst3")).unwrap();
+    std::os::unix::fs::symlink(root.join("Vendor"), root.join("A/B/C")).unwrap();
+    assert_eq!(
+      walk(root, "vst3", VENDOR_DEPTH),
+      [root.join("Vendor/Suite/Kit.vst3")]
     );
   }
 

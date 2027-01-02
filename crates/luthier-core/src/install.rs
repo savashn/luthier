@@ -8,6 +8,11 @@
 //! the journal backwards, and a journal left behind by a killed process is
 //! replayed on the next run — so the outcome is always either the complete new
 //! state or the complete previous one.
+//!
+//! The journal and the backups outlive the placing: they go only once the
+//! state file names the new version ([`InstallTransaction::seal`]). Deleted
+//! before, a full disk or a kill in between left files nothing recorded and
+//! nothing could undo.
 
 pub mod derive;
 pub mod formats;
@@ -19,8 +24,10 @@ use crate::error::{Error, InstallError, Result};
 use crate::fsutil;
 use crate::layout::Layout;
 use crate::state::{BundleFile, InstalledEntry, State};
-use luthier_manifest::{Artifact, EntryKind, Format, InstallRule, PackageId};
+use jiff::Timestamp;
+use luthier_manifest::{Artifact, EntryKind, Format, InstallRule, PackageId, Sha256Hash};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Whether this build could install `artifact` at all, judged before fetching
@@ -78,7 +85,7 @@ pub fn plan(
   package: &PackageId,
   state: &State,
 ) -> Result<Vec<PlannedItem>> {
-  let mut items = Vec::new();
+  let mut items: Vec<PlannedItem> = Vec::new();
 
   for rule in rules {
     let installer = installer_for(&rule.format)
@@ -105,6 +112,15 @@ pub fn plan(
     }
 
     check_conflict(&destination, package, state)?;
+    // Two builds under one name: the second would replace the first, and the
+    // record would hold one path with two digests.
+    if let Some(other) = items.iter().find(|i| i.destination == destination) {
+      return Err(Error::Install(InstallError::SameDestination {
+        name: rule.installed_name().to_string(),
+        first: relative_to(&other.source, extract_root),
+        second: rule.source.to_string(),
+      }));
+    }
 
     items.push(PlannedItem {
       format: rule.format.clone(),
@@ -170,9 +186,23 @@ pub fn plan_content(
   })
 }
 
+fn relative_to(path: &Path, root: &Path) -> String {
+  path
+    .strip_prefix(root)
+    .unwrap_or(path)
+    .display()
+    .to_string()
+}
+
+/// Whether anything is at `path`, a link to nothing included: `exists`
+/// follows links, and would call a link to an unmounted disk free to replace.
+fn occupied(path: &Path) -> bool {
+  std::fs::symlink_metadata(path).is_ok()
+}
+
 /// Refuses to write over anything we do not already own (§30).
 fn check_conflict(destination: &Path, package: &PackageId, state: &State) -> Result<()> {
-  if !destination.exists() {
+  if !occupied(destination) {
     return Ok(());
   }
   match state.owner_of(destination) {
@@ -195,8 +225,14 @@ fn check_conflict(destination: &Path, package: &PackageId, state: &State) -> Res
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Placement {
   destination: PathBuf,
-  /// Where the previous occupant was moved, if there was one.
+  /// Where the previous occupant is moved, if there was one. Recorded before
+  /// the move, so no backup at this path means the occupant is still, or
+  /// again, at `destination`.
   backup: Option<PathBuf>,
+  /// Where the new one waits until it is renamed into place. Still there
+  /// means what is at `destination` is not ours.
+  #[serde(default)]
+  staging: Option<PathBuf>,
 }
 
 /// The on-disk record of an in-flight transaction.
@@ -207,6 +243,11 @@ struct Journal {
   placements: Vec<Placement>,
   /// Staging paths written but not yet renamed into place.
   pending: Vec<PathBuf>,
+  /// `installed_at` of the record this transaction is for, once every item is
+  /// in place. A state holding a record of the package from that moment means
+  /// the install is complete and only the cleanup is left.
+  #[serde(default)]
+  recorded_at: Option<Timestamp>,
 }
 
 /// An in-progress installation.
@@ -234,6 +275,7 @@ impl InstallTransaction {
         package: package.to_string(),
         placements: Vec::new(),
         pending: Vec::new(),
+        recorded_at: None,
       },
       committed: false,
     };
@@ -287,36 +329,34 @@ impl InstallTransaction {
 
     // Validate the staged copy, not the source: this is the last moment
     // before it becomes visible to a host.
-    if let Err(e) = installer.validate(&staging) {
+    let valid = installer
+      .validate(&staging, &leaf)
+      .and_then(|()| check_kind(item, &staging));
+    if let Err(e) = valid {
       let _ = fsutil::remove_any(&staging);
       return Err(Error::Install(e));
     }
+    // The state and the journal are flushed as they are written; these bytes
+    // must not be the part a power cut loses.
+    fsutil::sync_filesystem(&staging);
 
-    let backup = if item.destination.exists() {
-      let backup = parent.join(format!(".luthier-backup-{}-{leaf}", self.journal.id));
-      fsutil::remove_any(&backup)?;
-      std::fs::rename(&item.destination, &backup)
-        .map_err(|e| Error::io("move aside previous version of", &item.destination, e))?;
-      Some(backup)
-    } else {
-      None
-    };
-
+    let backup = occupied(&item.destination)
+      .then(|| parent.join(format!(".luthier-backup-{}-{leaf}", self.journal.id)));
     self.journal.placements.push(Placement {
       destination: item.destination.clone(),
       backup: backup.clone(),
+      staging: Some(staging.clone()),
     });
     self.flush_journal()?;
 
-    if let Err(e) = std::fs::rename(&staging, &item.destination) {
-      // Put the previous version back before reporting.
-      if let Some(backup) = &backup {
-        let _ = std::fs::rename(backup, &item.destination);
-      }
-      self.journal.placements.pop();
-      let _ = fsutil::remove_any(&staging);
-      return Err(Error::io("install", &item.destination, e));
+    // A failure of either rename is undone with the rest, when the
+    // transaction is dropped.
+    if let Some(backup) = &backup {
+      std::fs::rename(&item.destination, backup)
+        .map_err(|e| Error::io("move aside previous version of", &item.destination, e))?;
     }
+    std::fs::rename(&staging, &item.destination)
+      .map_err(|e| Error::io("install", &item.destination, e))?;
 
     self.journal.pending.retain(|p| p != &staging);
     self.flush_journal()?;
@@ -324,9 +364,26 @@ impl InstallTransaction {
     record_entry(&item.destination, &item.kind)
   }
 
+  /// Says which record of the package completes this transaction. Called
+  /// once everything is in place and before that record is written, so a run
+  /// stopped between the two is undone, and one stopped after is finished.
+  pub fn seal(&mut self, installed_at: Timestamp) -> Result<()> {
+    self.journal.recorded_at = Some(installed_at);
+    self.flush_journal()
+  }
+
   /// Makes the transaction permanent and discards its scratch space.
+  ///
+  /// For an install, after the state file names the new version. What cannot
+  /// be deleted then is not a failure of the install: the journal stays with
+  /// it, and the next run tries again.
   pub fn commit(mut self) -> Result<()> {
     self.committed = true;
+    for placement in &self.journal.placements {
+      if let Some(parent) = placement.destination.parent() {
+        fsutil::sync_dir(parent);
+      }
+    }
     for placement in &self.journal.placements {
       if let Some(backup) = &placement.backup {
         fsutil::remove_any(backup)?;
@@ -336,25 +393,55 @@ impl InstallTransaction {
     Ok(())
   }
 
-  /// Reverses everything done so far.
+  /// Reverses everything done so far. Safe to repeat: a placement already
+  /// undone has nothing left to undo.
   fn undo(&mut self) -> Result<()> {
-    for placement in self.journal.placements.iter().rev() {
-      fsutil::remove_any(&placement.destination)?;
-      if let Some(backup) = &placement.backup
-        && backup.exists()
-      {
+    while let Some(placement) = self.journal.placements.last().cloned() {
+      let replaced = placement.backup.as_deref().is_some_and(occupied);
+      let placed = !placement.staging.as_deref().is_some_and(occupied);
+      // With a backup recorded and none there, the previous version was never
+      // moved, or is already back: what is at the destination is that.
+      if replaced || (placement.backup.is_none() && placed) {
+        fsutil::remove_any(&placement.destination)?;
+      }
+      if let Some(backup) = placement.backup.as_deref().filter(|_| replaced) {
         std::fs::rename(backup, &placement.destination)
           .map_err(|e| Error::io("restore", &placement.destination, e))?;
       }
+      self.journal.placements.pop();
+      // Best effort: the disk may be full, which is why this is undone.
+      let _ = self.flush_journal();
     }
     for staging in &self.journal.pending {
       fsutil::remove_any(staging)?;
     }
-    self.journal.placements.clear();
     self.journal.pending.clear();
     fsutil::remove_any(&self.dir)?;
     Ok(())
   }
+}
+
+/// Refuses a file where the rule says a bundle, and the other way round: what
+/// is recorded, verified and removed goes by the rule's kind.
+fn check_kind(item: &PlannedItem, staged: &Path) -> std::result::Result<(), InstallError> {
+  let is_dir = staged.is_dir();
+  let matches = match item.kind {
+    EntryKind::File => !is_dir,
+    EntryKind::Bundle => is_dir,
+    EntryKind::Other(_) => true,
+  };
+  if matches {
+    return Ok(());
+  }
+  Err(InstallError::FailedValidation {
+    format: item.format.clone(),
+    path: item.destination.clone(),
+    reason: format!(
+      "the manifest says it is a {}, and it is a {}",
+      item.kind,
+      if is_dir { "directory" } else { "file" }
+    ),
+  })
 }
 
 impl Drop for InstallTransaction {
@@ -381,8 +468,9 @@ impl Drop for InstallTransaction {
 /// Called before any mutating operation, while the state lock is held. An
 /// interrupted install is rolled back rather than completed: we cannot know
 /// whether the remaining steps would have succeeded, and the previous
-/// installation is the state the user last consented to.
-pub fn recover_interrupted(layout: &Layout) -> Result<Vec<String>> {
+/// installation is the state the user last consented to. One whose record
+/// reached `state` is complete, and only its leftovers are deleted.
+pub fn recover_interrupted(layout: &Layout, state: &State) -> Result<Vec<String>> {
   let root = layout.transactions_dir();
   if !root.is_dir() {
     return Ok(Vec::new());
@@ -397,10 +485,16 @@ pub fn recover_interrupted(layout: &Layout) -> Result<Vec<String>> {
       continue;
     }
     let journal_path = dir.join("journal.json");
-    let Ok(bytes) = std::fs::read(&journal_path) else {
+    let bytes = match std::fs::read(&journal_path) {
+      Ok(bytes) => bytes,
       // No journal: nothing was placed, so the directory is just litter.
-      fsutil::remove_any(&dir)?;
-      continue;
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        fsutil::remove_any(&dir)?;
+        continue;
+      }
+      // Anything else says nothing about what was placed, and the journal is
+      // the only record of it.
+      Err(e) => return Err(Error::io("read", &journal_path, e)),
     };
     let journal: Journal = match serde_json::from_slice(&bytes) {
       Ok(journal) => journal,
@@ -416,6 +510,18 @@ pub fn recover_interrupted(layout: &Layout) -> Result<Vec<String>> {
       journal,
       committed: false,
     };
+    let complete = transaction.journal.recorded_at.is_some_and(|at| {
+      state
+        .packages
+        .values()
+        .any(|p| p.id.as_str() == transaction.journal.package && p.installed_at == at)
+    });
+    if complete {
+      if let Err(e) = transaction.commit() {
+        tracing::warn!(transaction = %id, "could not delete what an install left behind: {e}");
+      }
+      continue;
+    }
     transaction.undo()?;
     transaction.committed = true; // undone already; do not repeat on drop
     recovered.push(id);
@@ -465,39 +571,69 @@ pub enum EntryStatus {
 pub fn verify_entry(entry: &InstalledEntry) -> Result<EntryStatus> {
   match entry {
     InstalledEntry::File { path, sha256, .. } => {
-      if !path.is_file() {
-        return Ok(EntryStatus::Missing);
+      let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if is_gone(&e) => return Ok(EntryStatus::Missing),
+        Err(e) => return Ok(unreadable(&e)),
+      };
+      if !meta.is_file() {
+        return Ok(EntryStatus::Modified {
+          detail: NOT_A_FILE.into(),
+        });
       }
-      let actual = fsutil::hash_file(path)?;
-      Ok(if &actual == sha256 {
-        EntryStatus::Intact
-      } else {
-        EntryStatus::Modified {
+      Ok(match fsutil::hash_file(path) {
+        Ok(actual) if &actual == sha256 => EntryStatus::Intact,
+        Ok(actual) => EntryStatus::Modified {
           detail: format!("contents changed (now {})", actual.short(12)),
-        }
+        },
+        Err(e) => unreadable(&e),
       })
     }
     InstalledEntry::Bundle { path, contents } => {
-      if !path.is_dir() {
-        return Ok(EntryStatus::Missing);
+      let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if is_gone(&e) => return Ok(EntryStatus::Missing),
+        Err(e) => return Ok(unreadable(&e)),
+      };
+      if !meta.is_dir() {
+        return Ok(EntryStatus::Modified {
+          detail: NOT_A_DIRECTORY.into(),
+        });
       }
       let mut changed = Vec::new();
       for file in contents {
         let full = path.join(&file.path);
-        if !full.is_file() {
+        // A link in its place, or on the way to it, is reported with what
+        // was added below, as removal keeps it.
+        let real = reached_without_links(path, Path::new(&file.path))
+          && std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file());
+        if !real {
           changed.push(format!("{} is missing", file.path));
           continue;
         }
-        if fsutil::hash_file(&full)? != file.sha256 {
-          changed.push(format!("{} changed", file.path));
+        match fsutil::hash_file(&full) {
+          Ok(actual) if actual == file.sha256 => {}
+          Ok(_) => changed.push(format!("{} changed", file.path)),
+          Err(e) => changed.push(format!("{} could not be read ({e})", file.path)),
         }
       }
-      let present = fsutil::walk_files(path)?;
-      for extra in &present {
-        let name = extra.to_string_lossy();
-        if !contents.iter().any(|f| f.path == name) {
-          changed.push(format!("{name} was added"));
+      // Links included: an upgrade replaces the directory whole, and a link
+      // to the user's own samples would go with it unmentioned.
+      let recorded: BTreeSet<&str> = contents.iter().map(|f| f.path.as_str()).collect();
+      match remaining_entries(path) {
+        Ok(present) => {
+          for extra in &present {
+            let name = extra.to_string_lossy();
+            let is_link =
+              || std::fs::symlink_metadata(path.join(extra)).is_ok_and(|m| m.is_symlink());
+            if !recorded.contains(name.as_ref()) {
+              changed.push(format!("{name} was added"));
+            } else if is_link() {
+              changed.push(format!("{name} was replaced by a link"));
+            }
+          }
         }
+        Err(e) => changed.push(format!("its contents could not be listed ({e})")),
       }
       Ok(if changed.is_empty() {
         EntryStatus::Intact
@@ -513,6 +649,42 @@ pub fn verify_entry(entry: &InstalledEntry) -> Result<EntryStatus> {
       EntryStatus::Missing
     }),
   }
+}
+
+const NOT_A_FILE: &str = "replaced by something that is not a regular file";
+const NOT_A_DIRECTORY: &str = "replaced by something that is not a directory";
+
+/// Whether an error about a path says nothing is there. Any other — a stale
+/// mount, a directory that may not be entered — says nothing either way.
+fn is_gone(error: &std::io::Error) -> bool {
+  matches!(
+    error.kind(),
+    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+  )
+}
+
+/// A file that cannot be read is that file's problem: raised, it would hide
+/// every other package from `verify`.
+fn unreadable(error: &dyn std::fmt::Display) -> EntryStatus {
+  EntryStatus::Modified {
+    detail: format!("could not be read ({error})"),
+  }
+}
+
+/// Deletes `path` if it still hashes as recorded; otherwise why it stays.
+fn remove_if_unchanged(path: &Path, sha256: &Sha256Hash) -> Result<Option<Kept>> {
+  let reason = match fsutil::hash_file(path) {
+    Ok(actual) if &actual == sha256 => {
+      fsutil::remove_any(path)?;
+      return Ok(None);
+    }
+    Ok(_) => "contents changed after installation".into(),
+    Err(e) => format!("could not be read to check it is unchanged ({e})"),
+  };
+  Ok(Some(Kept {
+    path: path.to_path_buf(),
+    reason,
+  }))
 }
 
 /// Something removal left on disk, and why.
@@ -553,31 +725,26 @@ pub fn remove_entry(entry: &InstalledEntry) -> Result<Vec<Kept>> {
   let mut kept = Vec::new();
   match entry {
     InstalledEntry::File { path, sha256, .. } => {
-      let Ok(meta) = std::fs::symlink_metadata(path) else {
+      let Some(meta) = present(path)? else {
         return Ok(kept);
       };
-      if !meta.is_file() {
-        kept.push(Kept {
-          path: path.clone(),
-          reason: "replaced by something that is not a regular file".into(),
-        });
-      } else if &fsutil::hash_file(path)? == sha256 {
-        fsutil::remove_any(path)?;
+      if meta.is_file() {
+        kept.extend(remove_if_unchanged(path, sha256)?);
       } else {
         kept.push(Kept {
           path: path.clone(),
-          reason: "contents changed after installation".into(),
+          reason: NOT_A_FILE.into(),
         });
       }
     }
     InstalledEntry::Bundle { path, contents } => {
-      let Ok(meta) = std::fs::symlink_metadata(path) else {
+      let Some(meta) = present(path)? else {
         return Ok(kept);
       };
       if !meta.is_dir() {
         kept.push(Kept {
           path: path.clone(),
-          reason: "replaced by something that is not a directory".into(),
+          reason: NOT_A_DIRECTORY.into(),
         });
         return Ok(kept);
       }
@@ -593,14 +760,7 @@ pub fn remove_entry(entry: &InstalledEntry) -> Result<Vec<Kept>> {
         }
         match std::fs::symlink_metadata(&full) {
           Ok(meta) if meta.is_file() => {
-            if fsutil::hash_file(&full)? == file.sha256 {
-              fsutil::remove_any(&full)?;
-            } else {
-              kept.push(Kept {
-                path: full,
-                reason: "contents changed after installation".into(),
-              });
-            }
+            kept.extend(remove_if_unchanged(&full, &file.sha256)?);
           }
           _ => {}
         }
@@ -637,6 +797,17 @@ pub fn remove_entry(entry: &InstalledEntry) -> Result<Vec<Kept>> {
     }
   }
   Ok(kept)
+}
+
+/// What is at `path`, or `None` if nothing is. An error that does not say so
+/// is raised: taken for "already gone", it would let the package be forgotten
+/// with its files still on a disk that was briefly not answering.
+fn present(path: &Path) -> Result<Option<std::fs::Metadata>> {
+  match std::fs::symlink_metadata(path) {
+    Ok(meta) => Ok(Some(meta)),
+    Err(e) if is_gone(&e) => Ok(None),
+    Err(e) => Err(Error::io("inspect", path, e)),
+  }
 }
 
 /// Whether every directory between `root` and `root/relative` is a real
@@ -1147,7 +1318,7 @@ mod tests {
 
     assert!(destination.exists(), "precondition: the file was placed");
 
-    let recovered = recover_interrupted(&fixture.layout).unwrap();
+    let recovered = recover_interrupted(&fixture.layout, &State::default()).unwrap();
     assert_eq!(recovered.len(), 1);
     assert!(
       !destination.exists(),
@@ -1160,6 +1331,209 @@ mod tests {
         .next()
         .is_none()
     );
+  }
+
+  /// A package of two CLAPs, `One` and `Two`, upgraded from `b"old"` up to
+  /// where the new files are all in place and nothing is recorded.
+  fn placed_upgrade(fixture: &Fixture) -> (PathBuf, InstallTransaction) {
+    let root = fixture
+      .layout
+      .plugin_root(&Format::Clap)
+      .unwrap()
+      .to_path_buf();
+    std::fs::create_dir_all(&root).unwrap();
+    let mut transaction = InstallTransaction::begin(&fixture.layout, &package_id("two")).unwrap();
+    for name in ["One", "Two"] {
+      let destination = root.join(format!("{name}.clap"));
+      std::fs::write(&destination, b"old").unwrap();
+      transaction
+        .place(&PlannedItem {
+          format: Format::Clap,
+          source: fixture.with_clap(name),
+          destination,
+          kind: EntryKind::File,
+        })
+        .unwrap();
+    }
+    (root, transaction)
+  }
+
+  fn assert_rolled_back(fixture: &Fixture, root: &Path) {
+    recover_interrupted(&fixture.layout, &State::default()).unwrap();
+    for name in ["One.clap", "Two.clap"] {
+      assert_eq!(std::fs::read(root.join(name)).unwrap(), b"old", "{name}");
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2, "leftovers");
+  }
+
+  #[test]
+  fn a_rollback_cut_short_is_finished_without_deleting_what_it_restored() {
+    let fixture = Fixture::new();
+    let (root, transaction) = placed_upgrade(&fixture);
+    // `Two` is back already, and the journal on disk does not know it.
+    let backup = transaction.journal.placements[1].backup.clone().unwrap();
+    std::fs::rename(backup, root.join("Two.clap")).unwrap();
+    std::mem::forget(transaction);
+    assert_rolled_back(&fixture, &root);
+  }
+
+  #[test]
+  fn a_run_stopped_around_the_move_aside_loses_nothing() {
+    // Journalled first, so both moments are in the journal: before the old
+    // version is moved, and after it with the new one not in place yet.
+    for moved_aside in [false, true] {
+      let fixture = Fixture::new();
+      let (root, transaction) = placed_upgrade(&fixture);
+      let placement = transaction.journal.placements[1].clone();
+      std::fs::rename(&placement.destination, placement.staging.unwrap()).unwrap();
+      if !moved_aside {
+        std::fs::rename(placement.backup.unwrap(), &placement.destination).unwrap();
+      }
+      let mut journal = transaction.journal.clone();
+      journal
+        .pending
+        .push(journal.placements[1].staging.clone().unwrap());
+      std::fs::write(
+        &transaction.journal_path,
+        serde_json::to_vec(&journal).unwrap(),
+      )
+      .unwrap();
+      std::mem::forget(transaction);
+      assert_rolled_back(&fixture, &root);
+    }
+  }
+
+  #[test]
+  fn a_transaction_the_state_records_is_finished_and_not_undone() {
+    let fixture = Fixture::new();
+    let (root, mut transaction) = placed_upgrade(&fixture);
+    let installed_at = Timestamp::now();
+    transaction.seal(installed_at).unwrap();
+    std::mem::forget(transaction);
+
+    let mut state = State::default();
+    let id = package_id("two");
+    state.packages.insert(
+      id.clone(),
+      crate::state::InstalledPackage {
+        chosen_formats: None,
+        id,
+        name: "two".into(),
+        version: semver::Version::new(2, 0, 0),
+        registry: "test".into(),
+        manifest_digest: Sha256Hash::from_bytes([0; 32]),
+        reason: crate::state::InstallReason::Explicit,
+        pin: None,
+        installed_at,
+        formats: vec![],
+        content: vec![],
+        artifacts: vec![],
+        dependencies: vec![],
+        files: vec![],
+      },
+    );
+    assert!(
+      recover_interrupted(&fixture.layout, &state)
+        .unwrap()
+        .is_empty()
+    );
+    assert_ne!(std::fs::read(root.join("One.clap")).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "backups left");
+    assert_eq!(
+      std::fs::read_dir(fixture.layout.transactions_dir())
+        .unwrap()
+        .count(),
+      0
+    );
+  }
+
+  #[test]
+  fn a_link_to_nothing_is_still_in_the_way() {
+    let fixture = Fixture::new();
+    fixture.with_clap("Linked");
+    let root = fixture.layout.plugin_root(&Format::Clap).unwrap();
+    std::fs::create_dir_all(root).unwrap();
+    std::os::unix::fs::symlink("/mnt/not-mounted/x.clap", root.join("Linked.clap")).unwrap();
+    let err = plan(
+      &fixture.layout,
+      &fixture.extract,
+      &[rule(Format::Clap, "Linked.clap", EntryKind::File)],
+      &package_id("linked"),
+      &State::default(),
+    )
+    .unwrap_err();
+    assert!(
+      matches!(err, Error::Install(InstallError::UnmanagedConflict { .. })),
+      "{err}"
+    );
+  }
+
+  #[test]
+  fn one_name_twice_is_settled_by_the_machine_or_refused() {
+    let fixture = Fixture::new();
+    for dir in ["a", "b"] {
+      std::fs::create_dir(fixture.extract.join(dir)).unwrap();
+      std::fs::write(
+        fixture.extract.join(dir).join("Foo.clap"),
+        elf_shared_object(),
+      )
+      .unwrap();
+    }
+    let for_machine = || {
+      derive::for_this_machine(
+        &fixture.extract,
+        derive::from_tree(&fixture.extract).unwrap().rules,
+      )
+    };
+    let err = plan(
+      &fixture.layout,
+      &fixture.extract,
+      &for_machine(),
+      &package_id("foo"),
+      &State::default(),
+    )
+    .unwrap_err();
+    assert!(
+      matches!(err, Error::Install(InstallError::SameDestination { .. })),
+      "{err}"
+    );
+
+    let mut foreign = elf_shared_object();
+    foreign[18..20].copy_from_slice(&0x28u16.to_le_bytes()); // EM_ARM
+    std::fs::write(fixture.extract.join("a/Foo.clap"), foreign).unwrap();
+    let rules = for_machine();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].source.as_str(), "b/Foo.clap");
+  }
+
+  #[test]
+  fn a_file_declared_a_bundle_is_refused_before_it_is_placed() {
+    let fixture = Fixture::new();
+    let source = fixture.extract.join("Piano.sf2");
+    std::fs::write(&source, b"RIFF....sfbk").unwrap();
+    let destination = fixture.layout.library_root().join("Piano.sf2");
+    let mut transaction = InstallTransaction::begin(&fixture.layout, &package_id("piano")).unwrap();
+    let err = transaction
+      .place(&PlannedItem {
+        format: Format::Library,
+        source,
+        destination: destination.clone(),
+        kind: EntryKind::Bundle,
+      })
+      .unwrap_err();
+    assert!(err.to_string().contains("it is a file"), "{err}");
+    assert!(!destination.exists());
+  }
+
+  #[test]
+  fn verify_notices_a_link_added_to_a_bundle() {
+    let fixture = Fixture::new();
+    let (bundle, entry) = installed_bundle(&fixture);
+    std::os::unix::fs::symlink(&fixture.extract, bundle.join("mine")).unwrap();
+    match verify_entry(&entry).unwrap() {
+      EntryStatus::Modified { detail } => assert!(detail.contains("mine was added"), "{detail}"),
+      other => panic!("expected a modification, got {other:?}"),
+    }
   }
 
   #[test]

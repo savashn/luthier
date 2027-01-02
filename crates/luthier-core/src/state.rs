@@ -219,23 +219,28 @@ impl State {
   }
 
   fn parse(bytes: &[u8], path: &Path) -> Result<Self> {
-    let state: State = serde_json::from_slice(bytes).map_err(|e| {
+    /// Read on its own first: whatever a newer version changed would
+    /// otherwise be reported as damage, with advice to restore a backup over
+    /// a file nothing is wrong with.
+    #[derive(Deserialize)]
+    struct Versioned {
+      version: u32,
+    }
+    if let Ok(Versioned { version }) = serde_json::from_slice(bytes)
+      && version > STATE_VERSION
+    {
+      return Err(Error::State(StateError::Newer {
+        path: path.to_path_buf(),
+        found: version,
+        supported: STATE_VERSION,
+      }));
+    }
+    serde_json::from_slice(bytes).map_err(|e| {
       Error::State(StateError::Corrupt {
         path: path.to_path_buf(),
         reason: e.to_string(),
       })
-    })?;
-    if state.version > STATE_VERSION {
-      return Err(Error::State(StateError::Corrupt {
-        path: path.to_path_buf(),
-        reason: format!(
-          "written by a newer version of Luthier (state v{}, this build understands \
-                     v{STATE_VERSION})",
-          state.version
-        ),
-      }));
-    }
-    Ok(state)
+    })
   }
 }
 
@@ -516,6 +521,21 @@ mod tests {
   }
 
   #[test]
+  fn a_state_from_a_newer_luthier_is_not_called_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::rooted_at(dir.path());
+    fsutil::ensure_dir(&layout.state_dir()).unwrap();
+    // Nothing else in it has to make sense to this version.
+    std::fs::write(layout.state_file(), br#"{"version": 99, "packages": [1]}"#).unwrap();
+    let err = load(&layout).unwrap_err();
+    assert!(
+      matches!(err, Error::State(StateError::Newer { found: 99, .. })),
+      "{err}"
+    );
+    assert!(!err.hint().unwrap().contains(".bak"));
+  }
+
+  #[test]
   fn a_corrupt_state_file_is_reported_not_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let layout = Layout::rooted_at(dir.path());
@@ -527,15 +547,5 @@ mod tests {
       "{err}"
     );
     assert!(err.hint().unwrap().contains(".bak"));
-  }
-
-  #[test]
-  fn state_from_a_newer_build_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let layout = Layout::rooted_at(dir.path());
-    fsutil::ensure_dir(&layout.state_dir()).unwrap();
-    std::fs::write(layout.state_file(), br#"{"version": 99, "packages": {}}"#).unwrap();
-    let err = load(&layout).unwrap_err();
-    assert!(err.to_string().contains("newer version"), "{err}");
   }
 }

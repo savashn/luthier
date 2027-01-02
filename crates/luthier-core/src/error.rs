@@ -604,6 +604,14 @@ pub enum InstallError {
   #[error("{id} {version}: the archive contains no CLAP, VST3 or LV2 plugin to install")]
   NothingToInstall { id: PackageId, version: Version },
 
+  /// Two entries of one archive would be installed under one name.
+  #[error("the archive holds {name:?} twice, as {first} and as {second}")]
+  SameDestination {
+    name: String,
+    first: String,
+    second: String,
+  },
+
   #[error("refusing to write to {path}, which is outside every managed directory")]
   OutsideManagedRoot { path: PathBuf },
 
@@ -653,6 +661,11 @@ impl InstallError {
         "Replacing it would delete those changes. Copy anything you want to keep \
                  somewhere else, then run `luthier install --force {id}`."
       )),
+      InstallError::SameDestination { .. } => Some(
+        "Nothing in the archive says which of the two is for this machine, so nothing was \
+         installed. The package needs a manifest that names one."
+          .into(),
+      ),
       InstallError::NotEnoughSpace { .. } => Some(
         "The estimate allows for the archive, the extracted copy and the installed \
                  files existing at once. Free some space, or run `luthier cache clean`."
@@ -848,6 +861,16 @@ pub enum StateError {
   #[error("installation state at {path} is unreadable: {reason}")]
   Corrupt { path: PathBuf, reason: String },
 
+  #[error(
+    "the installation state at {path} was written by a newer Luthier (state v{found}; this one \
+     reads up to v{supported})"
+  )]
+  Newer {
+    path: PathBuf,
+    found: u32,
+    supported: u32,
+  },
+
   #[error("another Luthier process is already running")]
   Locked,
 
@@ -888,6 +911,9 @@ impl StateError {
         "A previous copy may be available at {}.bak.",
         path.display()
       )),
+      StateError::Newer { .. } => {
+        Some("The file is fine. Update Luthier (`luthier upgrade --self`) to use it.".into())
+      }
       StateError::Locked => {
         // Not "remove the lock file": the lock is the file's, released when
         // its holder exits, so a lock file left behind holds nothing, and

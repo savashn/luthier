@@ -90,11 +90,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
   fs::rename(&temporary, path).map_err(|e| Error::io("replace", path, e))?;
 
-  if let Ok(dir) = File::open(parent) {
-    // Best effort: not every filesystem supports syncing a directory.
+  sync_dir(parent);
+  Ok(())
+}
+
+/// Flushes a directory, so a rename in it survives a crash. Best effort: not
+/// every filesystem supports it.
+pub fn sync_dir(path: &Path) {
+  if let Ok(dir) = File::open(path) {
     let _ = dir.sync_all();
   }
-  Ok(())
+}
+
+/// Flushes the filesystem `path` is on. One call for a whole tree, where a
+/// library of ten thousand samples would otherwise be ten thousand. Best
+/// effort, as [`sync_dir`].
+pub fn sync_filesystem(path: &Path) {
+  if let Ok(file) = File::open(path) {
+    let _ = rustix::fs::syncfs(&file);
+  }
 }
 
 /// Computes the SHA-256 of a file without holding it all in memory.

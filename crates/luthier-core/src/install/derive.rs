@@ -115,6 +115,8 @@ pub fn content_of(root: &Path) -> Result<Option<ContentSource>> {
     .map_err(|e| Error::io("list", root, e))?
     .collect::<std::result::Result<Vec<_>, _>>()
     .map_err(|e| Error::io("list", root, e))?;
+  // What macOS put beside the wrapper does not stop it being one.
+  entries.retain(|entry| !is_macos_metadata(&entry.file_name()));
   entries.sort_by_key(|entry| entry.file_name());
 
   match entries.as_slice() {
@@ -131,6 +133,47 @@ pub fn content_of(root: &Path) -> Result<Option<ContentSource>> {
     }
     _ => Ok(Some(ContentSource::Root)),
   }
+}
+
+/// Whether macOS, not the publisher, put an entry here: a zip made in Finder
+/// carries a `__MACOSX` tree of `._` files named after the real ones, each
+/// with the extension of the plugin it describes and none of its contents.
+fn is_macos_metadata(name: &std::ffi::OsStr) -> bool {
+  name
+    .to_str()
+    .is_some_and(|name| name == "__MACOSX" || name == ".DS_Store" || name.starts_with("._"))
+}
+
+/// The one rule to keep of several that install under one name, where the
+/// machine decides: a release may hold a build for each architecture in a
+/// folder of its own. Where it does not decide, every rule stays, and
+/// [`super::plan`] refuses the pair.
+pub fn for_this_machine(root: &Path, rules: Vec<InstallRule>) -> Vec<InstallRule> {
+  let loads = |rule: &InstallRule| {
+    super::installer_for(&rule.format).is_some_and(|installer| {
+      installer
+        .validate(&rule.source.resolve_under(root), rule.installed_name())
+        .is_ok()
+    })
+  };
+  let same_place = |a: &InstallRule, b: &InstallRule| {
+    a.format == b.format && a.installed_name() == b.installed_name()
+  };
+  let keep: Vec<bool> = rules
+    .iter()
+    .map(|rule| {
+      let rivals: Vec<&InstallRule> = rules
+        .iter()
+        .filter(|other| same_place(rule, other))
+        .collect();
+      rivals.len() == 1 || loads(rule) || !rivals.iter().any(|other| loads(other))
+    })
+    .collect();
+  rules
+    .into_iter()
+    .zip(keep)
+    .filter_map(|(rule, keep)| keep.then_some(rule))
+    .collect()
 }
 
 /// The format an entry's *name* claims, whatever shape it turns out to be.
@@ -181,6 +224,15 @@ fn walk(base: &Path, dir: &Path, out: &mut Derived) -> Result<()> {
       });
       continue;
     };
+
+    if is_macos_metadata(&entry.file_name()) {
+      out.listing.push(Listed {
+        path: relative.to_owned(),
+        is_dir,
+        format: None,
+      });
+      continue;
+    }
 
     let rule = recognise(&path, is_dir).and_then(|format| {
       let source = ArchivePath::new(relative).ok()?;
@@ -376,6 +428,27 @@ mod tests {
           "bundle".to_owned()
         ),
       ]
+    );
+  }
+
+  #[test]
+  fn what_finder_adds_to_a_zip_is_not_taken_for_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("Foo-1.0");
+    fs::create_dir_all(wrapper.join("Foo.vst3/Contents")).unwrap();
+    fs::write(wrapper.join("Foo.clap"), b"").unwrap();
+    fs::create_dir_all(dir.path().join("__MACOSX/Foo-1.0/Foo.vst3")).unwrap();
+    fs::write(dir.path().join("__MACOSX/Foo-1.0/._Foo.clap"), b"").unwrap();
+    fs::write(wrapper.join("._Foo.clap"), b"").unwrap();
+
+    let derived = from_tree(dir.path()).unwrap();
+    let sources: Vec<&str> = derived.rules.iter().map(|r| r.source.as_str()).collect();
+    assert_eq!(sources, ["Foo-1.0/Foo.clap", "Foo-1.0/Foo.vst3"]);
+    assert_eq!(
+      derived.content,
+      Some(ContentSource::Directory(
+        ArchivePath::new("Foo-1.0").unwrap()
+      ))
     );
   }
 

@@ -24,7 +24,9 @@ pub trait FormatInstaller: Send + Sync {
   /// This is a real inspection, not an extension check: a mislabelled
   /// artifact would otherwise install cleanly and then fail inside a DAW,
   /// where the cause is far harder to see.
-  fn validate(&self, staged: &Path) -> Result<(), InstallError>;
+  ///
+  /// `name` is what it will be installed as; `staged` has a name of its own.
+  fn validate(&self, staged: &Path, name: &str) -> Result<(), InstallError>;
 
   /// Where this format is installed.
   fn root<'a>(&self, layout: &'a Layout) -> Option<&'a Path> {
@@ -61,7 +63,7 @@ impl FormatInstaller for ClapInstaller {
     EntryKind::File
   }
 
-  fn validate(&self, staged: &Path) -> Result<(), InstallError> {
+  fn validate(&self, staged: &Path, _name: &str) -> Result<(), InstallError> {
     let fail = |reason: String| InstallError::FailedValidation {
       format: Format::Clap,
       path: staged.to_path_buf(),
@@ -103,7 +105,7 @@ impl FormatInstaller for Vst3Installer {
     EntryKind::Bundle
   }
 
-  fn validate(&self, staged: &Path) -> Result<(), InstallError> {
+  fn validate(&self, staged: &Path, name: &str) -> Result<(), InstallError> {
     let fail = |reason: String| InstallError::FailedValidation {
       format: Format::Vst3,
       path: staged.to_path_buf(),
@@ -127,21 +129,16 @@ impl FormatInstaller for Vst3Installer {
       )));
     }
 
-    let mut binaries = std::fs::read_dir(&arch_dir)
-      .map_err(|e| fail(format!("cannot read {}: {e}", arch_dir.display())))?
-      .flatten()
-      .filter(|entry| {
-        entry.path().extension().and_then(|e| e.to_str()) == Some("so") && entry.path().is_file()
-      })
-      .peekable();
-
-    if binaries.peek().is_none() {
+    // Named after the bundle, as it will be installed: that is the one file
+    // a host opens.
+    let stem = name.strip_suffix(".vst3").unwrap_or(name);
+    let binary = format!("Contents/{}/{stem}.so", vst3_arch_dir());
+    if !arch_dir.join(format!("{stem}.so")).is_file() {
       return Err(fail(format!(
-        "Contents/{} contains no .so binary",
-        vst3_arch_dir()
+        "it has no {binary}, which is the binary a host looks for"
       )));
     }
-    Ok(())
+    check_elf_shared_object(&staged.join(&binary)).map_err(|e| fail(format!("{binary}: {e}")))
   }
 }
 
@@ -176,7 +173,7 @@ impl FormatInstaller for Lv2Installer {
     EntryKind::Bundle
   }
 
-  fn validate(&self, staged: &Path) -> Result<(), InstallError> {
+  fn validate(&self, staged: &Path, _name: &str) -> Result<(), InstallError> {
     let fail = |reason: String| InstallError::FailedValidation {
       format: Format::Lv2,
       path: staged.to_path_buf(),
@@ -267,7 +264,7 @@ impl FormatInstaller for LibraryInstaller {
     Some(layout.library_root())
   }
 
-  fn validate(&self, staged: &Path) -> Result<(), InstallError> {
+  fn validate(&self, staged: &Path, _name: &str) -> Result<(), InstallError> {
     let fail = |reason: String| InstallError::FailedValidation {
       format: Format::Library,
       path: staged.to_path_buf(),
@@ -357,6 +354,10 @@ pub(crate) use tests::{elf_shared_object, lv2_bundle, vst3_bundle};
 mod tests {
   use super::*;
 
+  fn name_of(path: &Path) -> &str {
+    path.file_name().unwrap().to_str().unwrap()
+  }
+
   /// A minimal but genuine ELF64 shared-object header.
   pub(crate) fn elf_shared_object() -> Vec<u8> {
     let mut bytes = vec![0u8; 64];
@@ -379,7 +380,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Surge XT.clap");
     std::fs::write(&path, elf_shared_object()).unwrap();
-    ClapInstaller.validate(&path).unwrap();
+    ClapInstaller.validate(&path, name_of(&path)).unwrap();
   }
 
   #[test]
@@ -389,7 +390,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Fake.clap");
     std::fs::write(&path, b"#!/bin/sh\necho not a plugin\n").unwrap();
-    let err = ClapInstaller.validate(&path).unwrap_err();
+    let err = ClapInstaller.validate(&path, name_of(&path)).unwrap_err();
     assert!(err.to_string().contains("not an ELF binary"), "{err}");
   }
 
@@ -400,7 +401,7 @@ mod tests {
     let mut bytes = elf_shared_object();
     bytes[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
     std::fs::write(&path, bytes).unwrap();
-    let err = ClapInstaller.validate(&path).unwrap_err();
+    let err = ClapInstaller.validate(&path, name_of(&path)).unwrap_err();
     assert!(err.to_string().contains("not a shared object"), "{err}");
   }
 
@@ -411,7 +412,7 @@ mod tests {
     let mut bytes = elf_shared_object();
     bytes[18..20].copy_from_slice(&0x28u16.to_le_bytes()); // EM_ARM
     std::fs::write(&path, bytes).unwrap();
-    let err = ClapInstaller.validate(&path).unwrap_err();
+    let err = ClapInstaller.validate(&path, name_of(&path)).unwrap_err();
     assert!(err.to_string().contains("machine type"), "{err}");
   }
 
@@ -420,7 +421,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Bundle.clap");
     std::fs::create_dir(&path).unwrap();
-    let err = ClapInstaller.validate(&path).unwrap_err();
+    let err = ClapInstaller.validate(&path, name_of(&path)).unwrap_err();
     assert!(err.to_string().contains("single file"), "{err}");
   }
 
@@ -439,7 +440,7 @@ mod tests {
   fn a_well_formed_bundle_passes_vst3_validation() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = vst3_bundle(dir.path(), "DecentSampler");
-    Vst3Installer.validate(&bundle).unwrap();
+    Vst3Installer.validate(&bundle, name_of(&bundle)).unwrap();
   }
 
   #[test]
@@ -449,7 +450,9 @@ mod tests {
     let bundle = dir.path().join("MacOnly.vst3");
     std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
     std::fs::write(bundle.join("Contents/MacOS/MacOnly"), b"mach-o").unwrap();
-    let err = Vst3Installer.validate(&bundle).unwrap_err();
+    let err = Vst3Installer
+      .validate(&bundle, name_of(&bundle))
+      .unwrap_err();
     assert!(err.to_string().contains(vst3_arch_dir()), "{err}");
   }
 
@@ -458,8 +461,10 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Empty.vst3");
     std::fs::create_dir_all(bundle.join("Contents").join(vst3_arch_dir())).unwrap();
-    let err = Vst3Installer.validate(&bundle).unwrap_err();
-    assert!(err.to_string().contains("no .so binary"), "{err}");
+    let err = Vst3Installer
+      .validate(&bundle, name_of(&bundle))
+      .unwrap_err();
+    assert!(err.to_string().contains("Empty.so"), "{err}");
   }
 
   #[test]
@@ -467,7 +472,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Flat.vst3");
     std::fs::write(&path, elf_shared_object()).unwrap();
-    let err = Vst3Installer.validate(&path).unwrap_err();
+    let err = Vst3Installer.validate(&path, name_of(&path)).unwrap_err();
     assert!(err.to_string().contains("bundle directory"), "{err}");
   }
 
@@ -486,7 +491,7 @@ mod tests {
   fn a_conventional_bundle_passes_lv2_validation() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = lv2_bundle(dir.path(), "Calf");
-    Lv2Installer.validate(&bundle).unwrap();
+    Lv2Installer.validate(&bundle, name_of(&bundle)).unwrap();
   }
 
   #[test]
@@ -500,7 +505,7 @@ mod tests {
     std::fs::write(bundle.join("manifest.ttl"), b"@prefix lv2: <> .\n").unwrap();
     std::fs::write(binary.join("sfizz.so"), elf_shared_object()).unwrap();
     std::fs::write(binary.join("sfizz_ui.so"), elf_shared_object()).unwrap();
-    Lv2Installer.validate(&bundle).unwrap();
+    Lv2Installer.validate(&bundle, name_of(&bundle)).unwrap();
   }
 
   #[test]
@@ -511,7 +516,9 @@ mod tests {
     let bundle = dir.path().join("NoManifest.lv2");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::write(bundle.join("NoManifest.so"), elf_shared_object()).unwrap();
-    let err = Lv2Installer.validate(&bundle).unwrap_err();
+    let err = Lv2Installer
+      .validate(&bundle, name_of(&bundle))
+      .unwrap_err();
     assert!(err.to_string().contains("manifest.ttl"), "{err}");
   }
 
@@ -523,7 +530,7 @@ mod tests {
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::write(bundle.join("manifest.ttl"), b"@prefix lv2: <> .\n").unwrap();
     std::fs::write(bundle.join("presets.ttl"), b"# presets\n").unwrap();
-    Lv2Installer.validate(&bundle).unwrap();
+    Lv2Installer.validate(&bundle, name_of(&bundle)).unwrap();
   }
 
   #[test]
@@ -535,7 +542,9 @@ mod tests {
     let mut bytes = elf_shared_object();
     bytes[18..20].copy_from_slice(&0x28u16.to_le_bytes()); // EM_ARM
     std::fs::write(bundle.join("Foreign.so"), bytes).unwrap();
-    let err = Lv2Installer.validate(&bundle).unwrap_err();
+    let err = Lv2Installer
+      .validate(&bundle, name_of(&bundle))
+      .unwrap_err();
     assert!(err.to_string().contains("machine type"), "{err}");
     assert!(err.to_string().contains("Foreign.so"), "{err}");
   }
@@ -545,7 +554,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Flat.lv2");
     std::fs::write(&path, elf_shared_object()).unwrap();
-    let err = Lv2Installer.validate(&path).unwrap_err();
+    let err = Lv2Installer.validate(&path, name_of(&path)).unwrap_err();
     assert!(err.to_string().contains("bundle directory"), "{err}");
   }
 
@@ -563,7 +572,7 @@ mod tests {
 
     // The symlinked directory is not descended into, so evil.so is never
     // read and validation passes on the bundle's own contents.
-    Lv2Installer.validate(&bundle).unwrap();
+    Lv2Installer.validate(&bundle, name_of(&bundle)).unwrap();
   }
 
   #[test]
@@ -572,7 +581,9 @@ mod tests {
     let library = dir.path().join("VSCO-2-CE");
     std::fs::create_dir_all(library.join("Strings")).unwrap();
     std::fs::write(library.join("Strings/violin.sfz"), b"<region>").unwrap();
-    LibraryInstaller.validate(&library).unwrap();
+    LibraryInstaller
+      .validate(&library, name_of(&library))
+      .unwrap();
   }
 
   #[test]
@@ -582,7 +593,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let sf2 = dir.path().join("FluidR3_GM.sf2");
     std::fs::write(&sf2, b"RIFF....sfbk").unwrap();
-    LibraryInstaller.validate(&sf2).unwrap();
+    LibraryInstaller.validate(&sf2, name_of(&sf2)).unwrap();
   }
 
   #[test]
@@ -594,7 +605,7 @@ mod tests {
     std::fs::create_dir_all(&empty_dir).unwrap();
     assert!(
       LibraryInstaller
-        .validate(&empty_dir)
+        .validate(&empty_dir, name_of(&empty_dir))
         .unwrap_err()
         .to_string()
         .contains("empty")
@@ -604,7 +615,7 @@ mod tests {
     std::fs::write(&empty_file, b"").unwrap();
     assert!(
       LibraryInstaller
-        .validate(&empty_file)
+        .validate(&empty_file, name_of(&empty_file))
         .unwrap_err()
         .to_string()
         .contains("empty")
@@ -652,5 +663,19 @@ mod tests {
     assert!(installer_for(&Format::Lv2).is_some());
     assert!(installer_for(&Format::Library).is_some());
     assert!(installer_for(&Format::Other("sf2".into())).is_none());
+  }
+
+  #[test]
+  fn a_vst3_binary_a_host_would_not_open_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    // Not named after the bundle as installed: a host opens that name only.
+    let bundle = vst3_bundle(dir.path(), "Foo");
+    let err = Vst3Installer.validate(&bundle, "Foo-1.2.vst3").unwrap_err();
+    assert!(err.to_string().contains("Foo-1.2.so"), "{err}");
+
+    let binary = bundle.join("Contents").join(vst3_arch_dir());
+    std::fs::write(binary.join("Foo.so"), b"placeholder").unwrap();
+    let err = Vst3Installer.validate(&bundle, "Foo.vst3").unwrap_err();
+    assert!(err.to_string().contains("not an ELF binary"), "{err}");
   }
 }

@@ -820,6 +820,7 @@ impl Session {
     required_versions: &BTreeMap<PackageId, Version>,
   ) -> Result<InstallPlan> {
     self.require_locations(&LocationKind::ALL)?;
+    self.recover_before_planning();
     let state = crate::state::load(&self.layout)?;
     self.plan_for(
       &Request::install(ids, force, required_versions),
@@ -833,6 +834,7 @@ impl Session {
   /// where it is (`held_back`).
   pub fn plan_upgrade(&self, ids: &[PackageId]) -> Result<InstallPlan> {
     self.require_locations(&LocationKind::ALL)?;
+    self.recover_before_planning();
     let state = crate::state::load(&self.layout)?;
     let upgrade = self.upgrade_roots(ids, &state)?;
     let request = Request::upgrade(&upgrade.roots, &upgrade.holding);
@@ -1253,13 +1255,45 @@ impl Session {
     Ok(marked)
   }
 
+  /// The state lock, for a command that changes what is on disk, with any
+  /// install an earlier run left half done dealt with first. Every such
+  /// command takes it this way: a removal decided against the files of an
+  /// interrupted upgrade would forget the package, and the journal would
+  /// bring its old files back later.
+  fn lock_for_changes(&self) -> Result<StateGuard> {
+    let guard = StateGuard::acquire(&self.layout)?;
+    let recovered = install::recover_interrupted(&self.layout, guard.state())?;
+    if !recovered.is_empty() {
+      tracing::info!(
+        count = recovered.len(),
+        "rolled back interrupted installations"
+      );
+    }
+    Ok(guard)
+  }
+
+  /// Rolls back an interrupted install before a plan compares what is on
+  /// disk with the state, or its files read as the user's own changes and
+  /// the plan refuses the very command that would have put it right.
+  ///
+  /// Only where there is something to do, and never a failure of the plan:
+  /// another Luthier at work is why a journal may be there, and the command
+  /// that carries the plan out raises what stops it.
+  fn recover_before_planning(&self) {
+    let pending = std::fs::read_dir(self.layout.transactions_dir())
+      .is_ok_and(|mut entries| entries.next().is_some());
+    if pending && let Err(error) = self.lock_for_changes() {
+      tracing::debug!(%error, "interrupted installations were not looked at");
+    }
+  }
+
   async fn install_for(
     &self,
     request: &Request<'_>,
     progress: &mut dyn Progress,
   ) -> Result<InstallOutcome> {
     self.require_locations(&LocationKind::ALL)?;
-    let mut guard = StateGuard::acquire(&self.layout)?;
+    let mut guard = self.lock_for_changes()?;
     self
       .install_locked(&mut guard, request, &BTreeSet::new(), progress)
       .await
@@ -1295,15 +1329,6 @@ impl Session {
         .partition(|id| guard.state().is_installed(id)),
     };
     let ids = ids.as_slice();
-
-    // Replay any journal left by an interrupted run before touching disk.
-    let recovered = install::recover_interrupted(&self.layout)?;
-    if !recovered.is_empty() {
-      tracing::info!(
-        count = recovered.len(),
-        "rolled back interrupted installations"
-      );
-    }
 
     let index = self.index()?;
     let detected = self.externals_present(index);
@@ -1426,6 +1451,11 @@ impl Session {
       // A pack installs nothing of its own; it is recorded so that it can
       // be removed and so its members become orphans when it goes (§49).
       let Some(artifact) = package.artifact else {
+        let superseded = guard
+          .state()
+          .get(package.id())
+          .map(|previous| previous.files.clone())
+          .unwrap_or_default();
         let record = InstalledPackage {
           chosen_formats: None,
           id: package.id().clone(),
@@ -1448,10 +1478,19 @@ impl Session {
           .packages
           .insert(package.id().clone(), record);
         guard.commit()?;
+        // What it installed before it became a pack.
+        for kept in self.delete_entries(&superseded) {
+          warnings.push(format!(
+            "{}: kept {} ({})",
+            package.id(),
+            kept.path,
+            kept.reason
+          ));
+        }
         continue;
       };
 
-      let (record, found) = match self
+      let placed = self
         .install_package(
           package,
           artifact,
@@ -1461,8 +1500,14 @@ impl Session {
           &mut warnings,
         )
         .await
-      {
-        Ok(installed) => installed,
+        // Recorded before the transaction lets go of what undoes it, so a
+        // state that cannot be written costs the package, not the record of
+        // files that stay on disk.
+        .and_then(|(record, found, transaction)| {
+          Ok((record_placed(guard, record, transaction)?, found))
+        });
+      let (superseded, found) = match placed {
+        Ok(placed) => placed,
         // Under `--keep-going` a package's own failure is said and the
         // rest go ahead. The Home Manager module applies a declaration
         // unattended, and one archive that could not be read kept
@@ -1482,19 +1527,10 @@ impl Session {
         Err(error) => return Err(error),
       };
 
-      installed.push(InstalledSummary::from(&record));
+      installed.push(InstalledSummary::from(
+        guard.state().get(package.id()).expect("just recorded"),
+      ));
       on_system.extend(found);
-      let previous = guard.state().get(package.id()).cloned();
-      let superseded = previous
-        .map(|previous| superseded_entries(previous.files, &record.files))
-        .unwrap_or_default();
-      guard
-        .state_mut()
-        .packages
-        .insert(package.id().clone(), record);
-      // Commit after each package so an interruption cannot lose the
-      // record of something that is genuinely on disk.
-      guard.commit()?;
       // What the package had and no longer installs: a format no longer
       // chosen, or a file a new release renamed. Placing the new files
       // replaced only what they overwrite, so the rest would stay on disk
@@ -1574,7 +1610,8 @@ impl Session {
   /// and returns what to record, with what of it a system directory already
   /// holds. What fails in here fails for this package alone — the
   /// transaction leaves it as it was — which is what lets `--keep-going`
-  /// carry on past it.
+  /// carry on past it. The transaction comes back open: dropped, it undoes
+  /// all of it, and [`record_placed`] is what makes it permanent.
   async fn install_package(
     &self,
     package: &resolver::ResolvedPackage<'_>,
@@ -1583,7 +1620,7 @@ impl Session {
     downloader: &Downloader,
     progress: &mut dyn Progress,
     warnings: &mut Vec<String>,
-  ) -> Result<(InstalledPackage, Vec<AlreadyOnSystem>)> {
+  ) -> Result<(InstalledPackage, Vec<AlreadyOnSystem>, InstallTransaction)> {
     // Let through by `--keep-going` to fail here, alone and before its
     // download, rather than the whole resolution.
     if package.formats.matches_nothing(artifact) {
@@ -1682,6 +1719,11 @@ impl Session {
       .filter(|rule| package.formats.installs(&rule.format))
       .cloned()
       .collect();
+    let chosen = if artifact.derive_install {
+      install::derive::for_this_machine(&extract_root, chosen)
+    } else {
+      chosen
+    };
     if chosen.is_empty() && !rules.is_empty() && content.is_none() {
       let mut offered: Vec<Format> = rules.iter().map(|rule| rule.format.clone()).collect();
       offered.sort();
@@ -1706,7 +1748,6 @@ impl Session {
     for item in &items {
       files.push(transaction.place(item)?);
     }
-    transaction.commit()?;
 
     // Only once it is installed, or a failure under `--keep-going` would
     // still report a second copy of what never arrived. Every rule, not
@@ -1744,7 +1785,7 @@ impl Session {
       dependencies: package.dependencies.clone(),
       files,
     };
-    Ok((record, on_system))
+    Ok((record, on_system, transaction))
   }
 
   // --------------------------------------------------------------- remove --
@@ -1752,6 +1793,7 @@ impl Session {
   /// Describes what removing `ids` would do, including why a dependency is kept.
   pub fn plan_remove(&self, ids: &[PackageId]) -> Result<RemovalPlan> {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
+    self.recover_before_planning();
     let state = crate::state::load(&self.layout)?;
     let mut packages = Vec::new();
     // Only what goes entirely strands anything: a package that keeps some
@@ -1893,7 +1935,7 @@ impl Session {
   /// because it reads the package as satisfied.
   pub fn remove(&self, ids: &[PackageId], force: bool) -> Result<RemoveOutcome> {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
-    let mut guard = StateGuard::acquire(&self.layout)?;
+    let mut guard = self.lock_for_changes()?;
     self.remove_locked(&mut guard, ids, force)
   }
 
@@ -2485,7 +2527,7 @@ impl Session {
   /// it is skipped, and said to be (`no_longer_installed`).
   pub fn autoremove(&self, plan: &RemovalPlan) -> Result<RemoveOutcome> {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
-    let mut guard = StateGuard::acquire(&self.layout)?;
+    let mut guard = self.lock_for_changes()?;
     let (present, gone): (Vec<PackageId>, Vec<PackageId>) = plan
       .ids
       .iter()
@@ -2853,7 +2895,7 @@ impl Session {
     let prune_withheld = if prune { self.prune_withheld()? } else { None };
 
     let (outcome, pruned, prune_kept, prune_held_for_failures) = {
-      let mut guard = StateGuard::acquire(&self.layout)?;
+      let mut guard = self.lock_for_changes()?;
       // From the state under the lock, so what an `import --prune` frees
       // is worked out from the state it then changes. Only what is then
       // removed holds nothing while the install resolves: a package it
@@ -3092,6 +3134,7 @@ impl Session {
         "the file lists no explicitly installed packages".into(),
       ));
     }
+    self.recover_before_planning();
     let state = crate::state::load(&self.layout)?;
     // A file naming nothing installs nothing, and needs only the locations
     // `remove` does, which it checks itself.
@@ -3467,6 +3510,7 @@ impl Storage {
     Ok(crate::layout::search_path(
       &self.home,
       &self.located(&config),
+      |var| std::env::var_os(var),
     ))
   }
 }
@@ -4437,6 +4481,36 @@ struct Survey {
   newest: BTreeMap<PackageId, Version>,
   /// What the resolver keeps where it is.
   held: BTreeSet<PackageId>,
+}
+
+/// Writes `record` to the state, then lets `transaction` go: what it placed
+/// is permanent from then on. Returns what the package had and no longer
+/// does. A state that cannot be written undoes the placing and leaves the
+/// package as it was.
+fn record_placed(
+  guard: &mut StateGuard,
+  record: InstalledPackage,
+  mut transaction: InstallTransaction,
+) -> Result<Vec<InstalledEntry>> {
+  transaction.seal(record.installed_at)?;
+  let id = record.id.clone();
+  let files = record.files.clone();
+  let previous = guard.state_mut().packages.insert(id.clone(), record);
+  if let Err(error) = guard.commit() {
+    match previous {
+      Some(previous) => guard.state_mut().packages.insert(id, previous),
+      None => guard.state_mut().packages.remove(&id),
+    };
+    return Err(error);
+  }
+  if let Err(error) = transaction.commit() {
+    tracing::warn!(%error, package = %id, "could not delete what the install left behind");
+  }
+  Ok(
+    previous
+      .map(|previous| superseded_entries(previous.files, &files))
+      .unwrap_or_default(),
+  )
 }
 
 /// The entries of `previous` that `current` no longer records, by path.
