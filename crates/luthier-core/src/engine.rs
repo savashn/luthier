@@ -48,15 +48,19 @@ pub struct Unplayable {
 /// resolution — `luthier install crocellkit drumcraker` must not be refused
 /// for the order it names things in. Packages already installed at the
 /// selected version are not rechecked; nothing is being downloaded for them.
+/// One in `leaving`, which an `import --prune` removes, plays nothing.
 pub fn unplayable(
   resolution: &Resolution<'_>,
   index: &RegistryIndex,
   state: &State,
   present: &BTreeSet<PackageId>,
+  leaving: &BTreeSet<PackageId>,
 ) -> Vec<Unplayable> {
   let arriving: BTreeSet<&PackageId> = resolution.order.iter().map(|p| p.id()).collect();
   let playable = |engine: &PackageId| {
-    present.contains(engine) || state.is_installed(engine) || arriving.contains(engine)
+    present.contains(engine)
+      || (state.is_installed(engine) && !leaving.contains(engine))
+      || arriving.contains(engine)
   };
 
   let mut out = Vec::new();
@@ -255,6 +259,7 @@ plays = ["drumgizmo"]
         target: &Target::new(Os::Linux, Arch::X86_64),
         state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -265,7 +270,7 @@ plays = ["drumgizmo"]
     )
     .unwrap();
     let present: BTreeSet<PackageId> = present.iter().map(|p| id(p)).collect();
-    unplayable(&resolution, index, state, &present)
+    unplayable(&resolution, index, state, &present, &BTreeSet::new())
   }
 
   #[test]

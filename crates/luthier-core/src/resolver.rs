@@ -89,6 +89,13 @@ pub struct ExternalRequirement {
   pub id: PackageId,
   pub name: String,
   pub satisfied: bool,
+  /// Whether anything this resolution does is what needs it: a root, a
+  /// package not installed yet or reinstalled, or a release that did not
+  /// need it before.
+  /// One missing under a package already installed with that requirement is
+  /// no reason to refuse upgrading the rest: nothing done here breaks it,
+  /// and nothing left undone mends it.
+  pub needed_now: bool,
   pub provisioning_hint: Option<String>,
 }
 
@@ -119,9 +126,13 @@ impl<'a> Resolution<'a> {
       .filter(|p| p.disposition != Disposition::Satisfied)
   }
 
-  /// External requirements that are not present.
+  /// External requirements that are not present, of what this resolution
+  /// would install.
   pub fn missing_externals(&self) -> impl Iterator<Item = &ExternalRequirement> {
-    self.externals.iter().filter(|e| !e.satisfied)
+    self
+      .externals
+      .iter()
+      .filter(|e| !e.satisfied && e.needed_now)
   }
 }
 
@@ -154,6 +165,12 @@ pub struct ResolveRequest<'a> {
   /// packages, and leaves upgrading them to `upgrade`. A version the
   /// request requires, or a pin, still decides.
   pub keep_installed: bool,
+  /// Move nothing past what an installed package this resolution does not
+  /// reach needs of it: what is done here leaves that package as it is, so
+  /// it would be broken by an install of something else. Off where the
+  /// question is whether one root resolves by itself, the others being
+  /// about to move too.
+  pub hold_others: bool,
   /// Which plugin formats to install each package in.
   pub formats: &'a crate::formats::FormatSelection,
 }
@@ -170,6 +187,10 @@ pub enum Frozen {
   /// ([`crate::registry::IndexEntry::summary`]). Not [`Frozen::NoReleaseForTarget`]:
   /// nothing says there is none.
   Unread,
+  /// Pinned at the version installed, which its source no longer
+  /// publishes: the pin says to stay, and there is no release to read
+  /// what it needs from.
+  Pinned,
   /// `upgrade` holds it back: its own upgrade cannot be resolved.
   HeldBack,
   /// A package nothing can upgrade any more needs it, so it stays at the
@@ -197,6 +218,7 @@ pub fn frozen<S: PackageSource>(
   leaving: &BTreeSet<PackageId>,
   roots: &[PackageId],
   held: &BTreeSet<PackageId>,
+  required: &BTreeMap<PackageId, Version>,
 ) -> BTreeMap<PackageId, Frozen> {
   let mut frozen = BTreeMap::new();
   for package in state.packages.values() {
@@ -211,6 +233,16 @@ pub fn frozen<S: PackageSource>(
       Some(manifest) if manifest.kind == PackageKind::Pack => continue,
       Some(manifest) if newest_installable(manifest, target).is_none() => {
         Frozen::NoReleaseForTarget
+      }
+      // A version the command asks for outranks the pin.
+      Some(manifest)
+        if package.pin.as_ref() == Some(&package.version)
+          && required
+            .get(&package.id)
+            .is_none_or(|wanted| wanted == &package.version)
+          && !publishes(manifest, &package.version, target) =>
+      {
+        Frozen::Pinned
       }
       Some(_) => continue,
     };
@@ -258,6 +290,49 @@ pub fn frozen<S: PackageSource>(
   frozen
 }
 
+/// The packages `from` and what they need require, each at the newest
+/// release built for `target`, that the index lists only in summary and
+/// that could still be read.
+pub fn listed_dependencies(
+  index: &RegistryIndex,
+  from: &BTreeSet<PackageId>,
+  target: &Target,
+) -> BTreeSet<PackageId> {
+  let mut listed = BTreeSet::new();
+  let mut seen: BTreeSet<&PackageId> = from.iter().collect();
+  let mut pending: Vec<&PackageId> = from.iter().collect();
+  while let Some(id) = pending.pop() {
+    let Some(entry) = index.packages.get(id) else {
+      continue;
+    };
+    if let Some(summary) = &entry.summary {
+      if summary.unavailable.is_none() {
+        listed.insert(id.clone());
+      }
+      continue;
+    }
+    let release = if entry.manifest.kind == PackageKind::Pack {
+      entry.manifest.releases_newest_first().into_iter().next()
+    } else {
+      newest_installable(&entry.manifest, target)
+    };
+    for dependency in release.iter().flat_map(|release| &release.dependencies) {
+      if seen.insert(&dependency.id) {
+        pending.push(&dependency.id);
+      }
+    }
+  }
+  listed
+}
+
+/// Whether `manifest` still has `version`, yanked or not, with something to
+/// install for `target`.
+fn publishes(manifest: &Manifest, version: &Version, target: &Target) -> bool {
+  manifest.release(version).is_some_and(|release| {
+    manifest.kind == PackageKind::Pack || select_artifact(release, target).is_some()
+  })
+}
+
 /// The newest release of `manifest` with something this build installs
 /// for `target`: what an unconstrained resolution picks. Yanked releases
 /// are never picked, so they do not count.
@@ -287,6 +362,7 @@ fn held_because(why: &Frozen) -> String {
     Frozen::NotCarried => "no source that could be read carries it".to_string(),
     Frozen::Unread => "what its source says of it could not be fetched".to_string(),
     Frozen::NoReleaseForTarget => "no release of it is built for this machine any more".to_string(),
+    Frozen::Pinned => "it is pinned there, and that version is no longer published".to_string(),
     Frozen::NeededBy(by) => format!("{by} needs it, and can no longer be upgraded"),
     Frozen::HeldBack => "its own upgrade is held back".to_string(),
     Frozen::HeldBy(by) => format!("{by} needs it, and is held back"),
@@ -301,8 +377,15 @@ fn held_because(why: &Frozen) -> String {
 /// allows. The package — or, when it was not kept, the requirers kept
 /// where they are that stand in the way — is then let go of, resolved like
 /// any other, newest first, and the walk run again until nothing clashes:
-/// whatever can stay where it is, stays. Each pass keeps fewer, so this
-/// ends.
+/// whatever can stay where it is, stays.
+///
+/// A version chosen before every requirement on it was known is chosen
+/// again with the ones found since (`learned`), so that which of two
+/// requirers sorts first does not decide whether they can be installed
+/// together. The same is how what an installed package outside the
+/// resolution needs is honoured ([`ResolveRequest::hold_others`]). Each pass
+/// keeps fewer or has learned more, and there is only so much of either, so
+/// this ends.
 pub fn resolve<'a, S: PackageSource>(
   source: &'a S,
   request: &ResolveRequest<'_>,
@@ -318,20 +401,124 @@ pub fn resolve<'a, S: PackageSource>(
     request.leaving,
     request.roots,
     request.held,
+    request.required_versions,
   );
+  let mut learned: Learned = BTreeMap::new();
   let mut keeping: BTreeSet<PackageId> = if request.keep_installed {
     request.state.packages.keys().cloned().collect()
   } else {
     BTreeSet::new()
   };
   loop {
-    match walk(source, request, &frozen, &keeping) {
-      Err(Error::Resolve(ResolveError::Conflict { id, requirers }))
-        if keeping.remove(&id)
-          || let_go_of_requirers(source, request, &id, &requirers, &mut keeping) => {}
-      other => return other,
+    let (id, requirers) = match walk(source, request, &frozen, &keeping, &learned) {
+      Ok(resolution) => match breaks_installed(source, request, &frozen, &resolution) {
+        Some(broken) => broken,
+        None => return Ok(resolution),
+      },
+      Err(Error::Resolve(ResolveError::Conflict { id, requirers })) => (id, requirers),
+      Err(other) => return Err(other),
+    };
+    if keeping.remove(&id) {
+      continue;
+    }
+    let known = learned.entry(id.clone()).or_default();
+    let before = known.len();
+    for requirement in &requirers {
+      if !known.contains(requirement) {
+        known.push(requirement.clone());
+      }
+    }
+    if known.len() > before {
+      continue;
+    }
+    if let_go_of_requirers(source, request, &id, &requirers, &mut keeping) {
+      // What was learned from a requirer about to change says nothing of
+      // what it will need.
+      learned.clear();
+      continue;
+    }
+    return Err(Error::Resolve(ResolveError::Conflict { id, requirers }));
+  }
+}
+
+/// Requirements found after the version they are on was chosen, for the
+/// next walk to choose it by.
+type Learned = BTreeMap<PackageId, Vec<(PackageId, VersionReq)>>;
+
+/// A package `resolution` moves past what an installed package outside it
+/// needs, with everything known to need it
+/// ([`ResolveRequest::hold_others`]).
+///
+/// Only a requirement the installed version met: one broken already is not
+/// broken by this. An orphan's counts for nothing, as in [`frozen`], and
+/// neither does one about to be removed.
+fn breaks_installed<S: PackageSource>(
+  source: &S,
+  request: &ResolveRequest<'_>,
+  frozen: &BTreeMap<PackageId, Frozen>,
+  resolution: &Resolution<'_>,
+) -> Option<(PackageId, Vec<(PackageId, VersionReq)>)> {
+  if !request.hold_others {
+    return None;
+  }
+  let moved: BTreeMap<&PackageId, (&Version, &Version)> = resolution
+    .order
+    .iter()
+    .filter_map(|package| {
+      let installed = &request.state.get(package.id())?.version;
+      (installed != &package.version).then_some((package.id(), (installed, &package.version)))
+    })
+    .collect();
+  if moved.is_empty() {
+    return None;
+  }
+  let resolved: BTreeSet<&PackageId> = resolution.order.iter().map(|p| p.id()).collect();
+  let explicit = request
+    .state
+    .packages
+    .values()
+    .filter(|p| p.reason == InstallReason::Explicit && !request.leaving.contains(&p.id))
+    .map(|p| &p.id);
+  let mut broken: BTreeMap<&PackageId, Vec<(PackageId, VersionReq)>> = BTreeMap::new();
+  for id in request.state.reachable_from(explicit) {
+    // What a frozen package needs is frozen with it.
+    if resolved.contains(id) || request.leaving.contains(id) || frozen.contains_key(id) {
+      continue;
+    }
+    let Some(release) = request.state.get(id).and_then(|installed| {
+      source
+        .manifest(id)
+        .and_then(|m| m.release(&installed.version))
+    }) else {
+      continue;
+    };
+    for dependency in &release.dependencies {
+      if let (Some(req), Some((from, to))) = (&dependency.version, moved.get(&dependency.id))
+        && req.matches(from)
+        && !req.matches(to)
+      {
+        broken
+          .entry(&dependency.id)
+          .or_default()
+          .push((id.clone(), req.clone()));
+      }
     }
   }
+  let (id, outside) = broken.pop_first()?;
+  let mut requirers: Vec<(PackageId, VersionReq)> = resolution
+    .order
+    .iter()
+    .flat_map(|package| {
+      package
+        .release
+        .dependencies
+        .iter()
+        .filter(|dependency| &dependency.id == id)
+        .filter_map(|dependency| Some((package.id().clone(), dependency.version.clone()?)))
+    })
+    .collect();
+  requirers.extend(outside);
+  Some((id.clone(), requirers))
 }
 
 /// Stops keeping the requirers of `id` that stand in the way: those kept
@@ -358,6 +545,7 @@ fn let_go_of_requirers<S: PackageSource>(
     select_version(
       manifest,
       &others,
+      &[],
       request.target,
       request.required_versions.get(id),
       pin.as_ref(),
@@ -383,12 +571,14 @@ fn let_go_of_requirers<S: PackageSource>(
 }
 
 /// One walk of [`resolve`], keeping each package in `keeping` at the
-/// version installed where every constraint known by then allows it.
+/// version installed where every constraint known by then allows it, and
+/// choosing by what earlier walks `learned` where that leaves a choice.
 fn walk<'a, S: PackageSource>(
   source: &'a S,
   request: &ResolveRequest<'_>,
   frozen: &BTreeMap<PackageId, Frozen>,
   keeping: &BTreeSet<PackageId>,
+  learned: &Learned,
 ) -> Result<Resolution<'a>> {
   let mut requirements: BTreeMap<PackageId, Vec<(PackageId, VersionReq)>> = BTreeMap::new();
   let mut chosen: BTreeMap<PackageId, Version> = BTreeMap::new();
@@ -436,11 +626,9 @@ fn walk<'a, S: PackageSource>(
       // installed — a yanked release included, since it is what is there —
       // so a reinstall still has something to fetch; from the state
       // otherwise.
-      let published = source.manifest(&id).is_some_and(|manifest| {
-        manifest.release(&installed.version).is_some_and(|release| {
-          manifest.kind == PackageKind::Pack || select_artifact(release, request.target).is_some()
-        })
-      });
+      let published = source
+        .manifest(&id)
+        .is_some_and(|manifest| publishes(manifest, &installed.version, request.target));
       if !published {
         // Asked to reinstall it, which is what `verify` says repairs a
         // package: there is nothing to fetch, and saying "already
@@ -455,6 +643,22 @@ fn walk<'a, S: PackageSource>(
                 Frozen::NotCarried | Frozen::Unread => held_because(why),
                 _ => "that version is no longer published for this machine".to_string(),
               }
+            ),
+          }));
+        }
+        // Nor can it be put in other formats: said, rather than answered
+        // with "already installed". An unattended import that carries on
+        // past what fails (`lenient`) leaves it as it is.
+        if request.roots.contains(&id)
+          && !request.formats.lenient
+          && request.formats.asks_to_change(&id, installed)
+        {
+          return Err(Error::Resolve(ResolveError::NotReinstallable {
+            id: id.clone(),
+            detail: format!(
+              "the formats of {id} {} cannot be changed: {}",
+              installed.version,
+              held_because(why)
             ),
           }));
         }
@@ -486,6 +690,7 @@ fn walk<'a, S: PackageSource>(
           id: id.clone(),
           name: manifest.name.clone(),
           satisfied: request.detected_externals.contains(&id),
+          needed_now: request.roots.contains(&id),
           provisioning_hint: manifest.provisioning_hint.clone(),
         },
       );
@@ -509,6 +714,7 @@ fn walk<'a, S: PackageSource>(
         match select_version(
           manifest,
           &constraints,
+          learned.get(&id).map_or(&[], Vec::as_slice),
           request.target,
           required,
           pin.as_ref(),
@@ -647,6 +853,16 @@ fn walk<'a, S: PackageSource>(
       None => Disposition::Install,
     };
 
+    for dependency in edges.get(&id).into_iter().flatten() {
+      if let Some(external) = externals.get_mut(dependency)
+        && disposition != Disposition::Satisfied
+        && (disposition == Disposition::Reinstall
+          || installed.is_none_or(|p| !p.dependencies.contains(dependency)))
+      {
+        external.needed_now = true;
+      }
+    }
+
     order.push(ResolvedPackage {
       entry,
       version: version.clone(),
@@ -672,10 +888,13 @@ fn walk<'a, S: PackageSource>(
   })
 }
 
-/// Picks the highest release satisfying every constraint and this target.
+/// Picks the highest release satisfying every constraint and this target,
+/// and where there is one, everything in `learned` too.
+#[allow(clippy::too_many_arguments)]
 fn select_version(
   manifest: &Manifest,
   constraints: &[(PackageId, VersionReq)],
+  learned: &[(PackageId, VersionReq)],
   target: &Target,
   required: Option<&Version>,
   pin: Option<&Version>,
@@ -746,6 +965,20 @@ fn select_version(
 
   // A pack has no artifacts to be compatible with, so any release will do.
   let needs_artifact = manifest.kind != PackageKind::Pack;
+
+  // What is only expected to be asked narrows the choice and never refuses
+  // one: whoever asked it may no longer be part of this.
+  if !learned.is_empty()
+    && let Some(release) = candidates.iter().find(|release| {
+      constraints
+        .iter()
+        .chain(learned)
+        .all(|(_, req)| req.matches(&release.version))
+        && (!needs_artifact || select_artifact(release, target).is_some())
+    })
+  {
+    return Ok(release.version.clone());
+  }
 
   let mut satisfies_constraints = false;
   for release in &candidates {
@@ -1053,6 +1286,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1142,6 +1376,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1200,6 +1435,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1239,6 +1475,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1266,6 +1503,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1315,6 +1553,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1350,6 +1589,7 @@ mod tests {
         target: &other_target,
         state: &state,
         detected_externals: &detected,
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1399,6 +1639,7 @@ mod tests {
         target: &linux(),
         state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1419,6 +1660,7 @@ mod tests {
         target: &linux(),
         state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: true,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1491,6 +1733,7 @@ mod tests {
         target: &linux(),
         state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1519,6 +1762,133 @@ mod tests {
       lines.extend(artifact_lines(id));
     }
     fixture.insert(&lines.join("\n"), id)
+  }
+
+  /// As [`resolve_in`], moving nothing past what the rest needs.
+  fn beside_the_rest<'a>(
+    fixture: &'a Fixture,
+    state: &State,
+    roots: &[&str],
+  ) -> Result<Resolution<'a>> {
+    let roots: Vec<PackageId> = roots.iter().map(|r| id(r)).collect();
+    resolve(
+      fixture,
+      &ResolveRequest {
+        roots: &roots,
+        target: &linux(),
+        state,
+        detected_externals: &BTreeSet::new(),
+        hold_others: true,
+        force: false,
+        required_versions: &BTreeMap::new(),
+        leaving: &BTreeSet::new(),
+        held: &BTreeSet::new(),
+        keep_installed: false,
+        formats: &crate::formats::FormatSelection::DEFAULT,
+      },
+    )
+  }
+
+  #[test]
+  fn whether_two_requirers_fit_does_not_depend_on_their_names() {
+    // `mid` is decided after `alpha` and before `zeta` has said it needs
+    // less than 2.
+    for older in ["alpha", "zeta"] {
+      let newer = if older == "alpha" { "zeta" } else { "alpha" };
+      let fixture = Fixture::new().add("mid", &[("1.0.0", &[]), ("2.0.0", &[])]);
+      let fixture = requiring(
+        fixture,
+        older,
+        &[("1.0.0", "[{ id = \"mid\", version = \"<2\" }]")],
+      );
+      let fixture = requiring(fixture, newer, &[("1.0.0", "[\"mid\"]")]);
+      let resolution = resolve_in(&fixture, &State::default(), &["alpha", "zeta"]).unwrap();
+      assert_eq!(version_of(&resolution, "mid"), "1.0.0", "{older} needs <2");
+    }
+  }
+
+  #[test]
+  fn requirers_that_cannot_be_met_together_are_still_a_conflict() {
+    let fixture = Fixture::new().add("mid", &[("1.0.0", &[]), ("2.0.0", &[])]);
+    let fixture = requiring(
+      fixture,
+      "alpha",
+      &[("1.0.0", "[{ id = \"mid\", version = \">=2\" }]")],
+    );
+    let fixture = requiring(
+      fixture,
+      "zeta",
+      &[("1.0.0", "[{ id = \"mid\", version = \"<2\" }]")],
+    );
+    let err = resolve_in(&fixture, &State::default(), &["alpha", "zeta"]).unwrap_err();
+    assert!(
+      matches!(err, Error::Resolve(ResolveError::Conflict { .. })),
+      "{err}"
+    );
+  }
+
+  #[test]
+  fn an_install_moves_nothing_past_what_another_installed_package_needs() {
+    let fixture = Fixture::new()
+      .add("lib", &[("1.0.0", &[]), ("1.5.0", &[]), ("2.0.0", &[])])
+      .add("new", &[("1.0.0", &["lib"])]);
+    let fixture = requiring(
+      fixture,
+      "old",
+      &[("1.0.0", "[{ id = \"lib\", version = \"<2\" }]")],
+    );
+    let state = installed(&[("old", "1.0.0", &["lib"]), ("lib", "1.0.0", &[])]);
+    let resolution = beside_the_rest(&fixture, &state, &["new"]).unwrap();
+    assert_eq!(version_of(&resolution, "lib"), "1.5.0");
+
+    // Where the two cannot both be met, it is refused, naming who stands
+    // in the way.
+    let fixture = requiring(
+      fixture,
+      "new",
+      &[("1.0.0", "[{ id = \"lib\", version = \">=2\" }]")],
+    );
+    let err = beside_the_rest(&fixture, &state, &["new"]).unwrap_err();
+    assert!(err.to_string().contains("old needs <2"), "{err}");
+  }
+
+  #[test]
+  fn a_package_pinned_at_a_version_no_longer_published_stays() {
+    let fixture = Fixture::new()
+      .add("foo", &[("2.0.0", &["lib"])])
+      .add("lib", &[("1.0.0", &[]), ("2.0.0", &[])]);
+    let mut state = installed(&[("foo", "1.0.0", &["lib"]), ("lib", "1.0.0", &[])]);
+    state.packages.get_mut(&id("foo")).unwrap().pin = Some(Version::new(1, 0, 0));
+    let resolution = resolve_in(&fixture, &state, &["foo", "lib"]).unwrap();
+    assert!(
+      resolution
+        .kept
+        .iter()
+        .any(|k| k.id == id("foo") && k.version == Version::new(1, 0, 0)),
+      "{:?}",
+      resolution.kept
+    );
+    assert_eq!(version_of(&resolution, "lib"), "1.0.0");
+  }
+
+  #[test]
+  fn a_missing_external_stops_only_what_is_new_to_it() {
+    let fixture = Fixture::new()
+      .add("app", &[("1.0.0", &["engine"]), ("2.0.0", &["engine"])])
+      .add("other", &[("1.0.0", &[]), ("2.0.0", &[])])
+      .add_external("engine");
+    let state = installed(&[("app", "1.0.0", &["engine"]), ("other", "1.0.0", &[])]);
+    let upgrade = resolve_in(&fixture, &state, &["app", "other"]).unwrap();
+    assert_eq!(upgrade.missing_externals().count(), 0);
+
+    let install = resolve_in(&fixture, &State::default(), &["app"]).unwrap();
+    assert_eq!(install.missing_externals().count(), 1);
+    let forced = forced_in(
+      &fixture,
+      &installed(&[("app", "2.0.0", &["engine"])]),
+      &["app"],
+    );
+    assert_eq!(forced.unwrap().missing_externals().count(), 1);
   }
 
   #[test]
@@ -1788,7 +2158,15 @@ mod tests {
       ("d", "1.0.0", &[]),
     ]);
     let held = BTreeSet::from([id("alpha")]);
-    let frozen = frozen(&fixture, &state, &linux(), &BTreeSet::new(), &[], &held);
+    let frozen = frozen(
+      &fixture,
+      &state,
+      &linux(),
+      &BTreeSet::new(),
+      &[],
+      &held,
+      &BTreeMap::new(),
+    );
     assert_eq!(frozen.get(&id("alpha")), Some(&Frozen::HeldBack));
     assert_eq!(frozen.get(&id("zeta")), Some(&Frozen::NotCarried));
     assert_eq!(frozen.get(&id("d")), Some(&Frozen::NeededBy(id("zeta"))));
@@ -1804,13 +2182,29 @@ mod tests {
     entry.summary = Some(crate::registry::Summary::default());
     let state = installed(&[("foo", "1.0.0", &[])]);
     let none = BTreeSet::new();
-    let held = frozen(&fixture, &state, &linux(), &none, &[], &none);
+    let held = frozen(
+      &fixture,
+      &state,
+      &linux(),
+      &none,
+      &[],
+      &none,
+      &BTreeMap::new(),
+    );
     assert_eq!(held.get(&id("foo")), Some(&Frozen::Unread));
 
     // Read, and found to hold nothing installable: that one has no build.
     let entry = fixture.packages.get_mut(&id("foo")).unwrap();
     entry.summary.as_mut().unwrap().unavailable = Some("no file".into());
-    let held = frozen(&fixture, &state, &linux(), &none, &[], &none);
+    let held = frozen(
+      &fixture,
+      &state,
+      &linux(),
+      &none,
+      &[],
+      &none,
+      &BTreeMap::new(),
+    );
     assert_eq!(held.get(&id("foo")), Some(&Frozen::NoReleaseForTarget));
   }
 
@@ -1829,6 +2223,7 @@ mod tests {
       &BTreeSet::new(),
       &[],
       &BTreeSet::new(),
+      &BTreeMap::new(),
     );
     assert_eq!(frozen.get(&id("foo")), Some(&Frozen::NoReleaseForTarget));
     assert!(newest_installable(&fixture.packages[&id("foo")].manifest, &linux()).is_none());
@@ -1848,6 +2243,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: true,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),
@@ -1893,6 +2289,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: false,
         required_versions: &BTreeMap::new(),
         leaving: &leaving,
@@ -1932,6 +2329,7 @@ mod tests {
         target: &linux(),
         state: &state,
         detected_externals: &BTreeSet::new(),
+        hold_others: false,
         force: true,
         required_versions: &BTreeMap::new(),
         leaving: &BTreeSet::new(),

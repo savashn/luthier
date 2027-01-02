@@ -202,6 +202,8 @@ fn mark(
 pub struct Session {
   layout: Layout,
   config: Config,
+  /// The locations `config.json` gave when the session started.
+  locations_read: crate::layout::Locations,
   target: Target,
   /// Which plugin formats to install packages in ([`Session::formats`]).
   formats: crate::formats::FormatSelection,
@@ -268,6 +270,7 @@ impl Session {
       ..crate::formats::FormatSelection::DEFAULT
     };
     Ok(Self {
+      locations_read: Config::load(&layout)?.locations,
       layout,
       config,
       target,
@@ -296,6 +299,27 @@ impl Session {
     self
       .detected_engines
       .get_or_init(|| scan::detect_engines(&self.layout, &|| self.walked(), index))
+  }
+
+  /// Engines the machine would still provide with `going` removed: a copy
+  /// one of those installed goes with it, and one a distribution installed
+  /// does not.
+  fn engines_without(
+    &self,
+    index: &RegistryIndex,
+    state: &State,
+    going: &BTreeSet<PackageId>,
+  ) -> BTreeSet<PackageId> {
+    let files: BTreeSet<&Path> = going
+      .iter()
+      .filter_map(|id| state.get(id))
+      .flat_map(|package| &package.files)
+      .map(InstalledEntry::path)
+      .collect();
+    if files.is_empty() {
+      return self.engines_present(index).clone();
+    }
+    scan::detect_engines_besides(&self.layout, &|| self.walked(), index, &files)
   }
 
   /// The session's first walk of the system roots, which detection and the
@@ -438,6 +462,9 @@ impl Session {
   ///   coming from that source: `outdated`, `upgrade` and the resolver's look
   ///   at what stays installed read them all. A fetch no one asked for, so
   ///   one try, given up at the first network failure, and none offline;
+  /// - what the release each of those would be brought to needs in turn,
+  ///   fetched as the package that needs it was: a dependency a source only
+  ///   lists would otherwise fail the install that needs it;
   /// - nothing for `search`, `remove` and `autoremove`, which install
   ///   nothing: a summary describes a package well enough to list or remove.
   ///
@@ -462,7 +489,7 @@ impl Session {
     };
     let (named, resolves) = match command {
       Prepare::Search | Prepare::Remove | Prepare::Autoremove => (BTreeSet::new(), false),
-      Prepare::Info(id) => (ids(&mut std::iter::once(id)), false),
+      Prepare::Info(id) | Prepare::Pin(id) => (ids(&mut std::iter::once(id)), false),
       Prepare::Install(raw) | Prepare::Upgrade(raw) => {
         (ids(&mut raw.iter().map(String::as_str)), true)
       }
@@ -475,9 +502,9 @@ impl Session {
       None
     };
 
-    let mut warnings = Vec::new();
-    for provider in self.config.providers(&self.layout, self.offline) {
-      let mut failures = Vec::new();
+    let providers = self.config.providers(&self.layout, self.offline);
+    let mut failures: Vec<Vec<(PackageId, String)>> = vec![Vec::new(); providers.len()];
+    for (provider, failures) in providers.iter().zip(&mut failures) {
       if !named.is_empty() {
         failures.extend(provider.complete(&named, false).await.failures);
       }
@@ -492,6 +519,40 @@ impl Session {
           failures.extend(provider.complete(&installed, true).await.failures);
         }
       }
+    }
+    if resolves {
+      let installed: BTreeSet<PackageId> = state
+        .iter()
+        .flat_map(|state| state.packages.keys().cloned())
+        .collect();
+      let mut asked: BTreeSet<PackageId> = named.union(&installed).cloned().collect();
+      for (from, impatient) in [(&named, false), (&installed, true)] {
+        if from.is_empty() {
+          continue;
+        }
+        // Each pass asks for something not asked before, so this ends.
+        loop {
+          // What could not be read is raised by what reads it next.
+          let Ok(index) = RegistryIndex::merge(providers.iter().map(|p| p.load_index())) else {
+            break;
+          };
+          let wanted: BTreeSet<PackageId> =
+            resolver::listed_dependencies(&index, from, &self.target)
+              .difference(&asked)
+              .cloned()
+              .collect();
+          if wanted.is_empty() {
+            break;
+          }
+          for (provider, failures) in providers.iter().zip(&mut failures) {
+            failures.extend(provider.complete(&wanted, impatient).await.failures);
+          }
+          asked.extend(wanted);
+        }
+      }
+    }
+    let mut warnings = Vec::new();
+    for (provider, failures) in providers.iter().zip(failures) {
       let mut by_reason: BTreeMap<String, Vec<String>> = BTreeMap::new();
       for (id, reason) in failures {
         by_reason.entry(reason).or_default().push(id.to_string());
@@ -873,6 +934,7 @@ impl Session {
         target: &self.target,
         state,
         detected_externals: detected,
+        hold_others: true,
         force,
         required_versions,
         leaving: &leaving,
@@ -903,7 +965,7 @@ impl Session {
     let index = self.index()?;
     purpose.record_reasons(&mut resolution, state);
 
-    let unplayable = self.unplayable(&resolution, index, state);
+    let unplayable = self.unplayable(&resolution, index, state, &leaving);
     let sizes = ArtifactSizes::of(&resolution, &self.layout);
     let space = self.space_needed(&sizes);
 
@@ -912,7 +974,8 @@ impl Session {
     // than relying on the installer to derive the same verdict a second time
     // from freshly-read state. Two derivations can disagree; the one the user
     // was shown is the one that must decide.
-    let local_changes = self.local_changes(&resolution, state, force)?;
+    // Under `--keep-going` a package with changes fails by itself.
+    let local_changes = self.local_changes(&resolution, state, force || self.keep_going)?;
     let blocked = resolution
       .missing_externals()
       .next()
@@ -942,6 +1005,9 @@ impl Session {
           version: package.version.to_string(),
           action: match &package.disposition {
             Disposition::Install => "install".into(),
+            Disposition::Upgrade { from } if *from > package.version => {
+              format!("downgrade from {from}")
+            }
             Disposition::Upgrade { from } => format!("upgrade from {from}"),
             Disposition::Reinstall => "reinstall".into(),
             Disposition::Satisfied => "already installed".into(),
@@ -995,6 +1061,7 @@ impl Session {
       prune: leaving.into_iter().collect(),
       prune_withheld: if prune { self.prune_withheld()? } else { None },
       marked_dependency: Vec::new(),
+      pins: Vec::new(),
       roots: ids.to_vec(),
       holding: purpose.held().clone(),
       held_back: Outdated::default(),
@@ -1046,28 +1113,36 @@ impl Session {
       return Ok(None);
     }
     for package in &resolution.order {
-      // A change of formats places the package again too, replacing the
-      // bundles it keeps along with adding or dropping the others.
-      if !matches!(
-        package.disposition,
-        Disposition::Upgrade { .. } | Disposition::Reinstall | Disposition::Reformat
-      ) {
-        continue;
-      }
-      let Some(installed) = state.get(package.id()) else {
-        continue;
-      };
-      let mut changes = Vec::new();
-      for entry in &installed.files {
-        if let EntryStatus::Modified { detail } = install::verify_entry(entry)? {
-          changes.push(format!("{}: {detail}", entry.path().display()));
-        }
-      }
-      if !changes.is_empty() {
+      if let Some(changes) = Self::changes_lost(package, state)? {
         return Ok(Some((package.id().clone(), changes)));
       }
     }
     Ok(None)
+  }
+
+  /// What replacing `package` would throw away of what someone changed.
+  fn changes_lost(
+    package: &resolver::ResolvedPackage<'_>,
+    state: &State,
+  ) -> Result<Option<Vec<String>>> {
+    // A change of formats places the package again too, replacing the
+    // bundles it keeps along with adding or dropping the others.
+    if !matches!(
+      package.disposition,
+      Disposition::Upgrade { .. } | Disposition::Reinstall | Disposition::Reformat
+    ) {
+      return Ok(None);
+    }
+    let Some(installed) = state.get(package.id()) else {
+      return Ok(None);
+    };
+    let mut changes = Vec::new();
+    for entry in &installed.files {
+      if let EntryStatus::Modified { detail } = install::verify_entry(entry)? {
+        changes.push(format!("{}: {detail}", entry.path().display()));
+      }
+    }
+    Ok((!changes.is_empty()).then_some(changes))
   }
 
   /// What carrying out a plan would ask of each filesystem involved.
@@ -1106,7 +1181,7 @@ impl Session {
       .by_root
       .iter()
       .map(|(root, bytes)| (root.clone(), *bytes));
-    for (path, needed) in installs.chain([(cache, sizes.total), (workspace, sizes.largest)]) {
+    for (path, needed) in installs.chain([(cache, sizes.to_fetch), (workspace, sizes.largest)]) {
       let device = fsutil::filesystem_id(&path);
       let entry = by_device.entry(device).or_insert((path, 0));
       entry.1 += needed;
@@ -1133,9 +1208,10 @@ impl Session {
     resolution: &Resolution<'_>,
     index: &RegistryIndex,
     state: &State,
+    leaving: &BTreeSet<PackageId>,
   ) -> Vec<engine::Unplayable> {
-    let present = self.engines_present(index);
-    engine::unplayable(resolution, index, state, present)
+    let present = self.engines_without(index, state, leaving);
+    engine::unplayable(resolution, index, state, &present, leaving)
   }
 
   fn describe_unplayable(
@@ -1235,7 +1311,18 @@ impl Session {
   /// Marking a package requested only keeps `autoremove` from removing what
   /// the user just asked for; marking one a dependency comes only from an
   /// `import --prune` file, which describes the installation.
+  ///
+  /// So with the pins an import's file carries (`pins`).
   pub fn record_marks(&self, plan: &InstallPlan) -> Result<Vec<InstalledSummary>> {
+    if !plan.pins.is_empty() {
+      let mut guard = StateGuard::acquire(&self.layout)?;
+      for change in &plan.pins {
+        if let Some(installed) = guard.state_mut().packages.get_mut(&change.id) {
+          installed.pin = change.pin.clone();
+        }
+      }
+      guard.commit()?;
+    }
     self.apply_marks(&plan.marked_requested, &plan.marked_dependency)
   }
 
@@ -1262,6 +1349,14 @@ impl Session {
   /// bring its old files back later.
   fn lock_for_changes(&self) -> Result<StateGuard> {
     let guard = StateGuard::acquire(&self.layout)?;
+    // Where things go was read when the session started, and `location set`
+    // may have moved it since: what this placed in the old place could
+    // never be removed.
+    if Config::load(&self.layout)?.locations != self.locations_read {
+      return Err(Error::InvalidArgument(
+        "a location was changed while this command was starting; run it again".into(),
+      ));
+    }
     let recovered = install::recover_interrupted(&self.layout, guard.state())?;
     if !recovered.is_empty() {
       tracing::info!(
@@ -1339,6 +1434,7 @@ impl Session {
         target: &self.target,
         state: guard.state(),
         detected_externals: detected,
+        hold_others: true,
         force,
         required_versions,
         leaving,
@@ -1360,7 +1456,10 @@ impl Session {
 
     // Checked before the download for the same reason, and by the same
     // function as the plan, so the two cannot disagree about it.
-    if let Some((id, changes)) = self.local_changes(&resolution, guard.state(), force)? {
+    // Under `--keep-going` it is that package's failure, found below.
+    if let Some((id, changes)) =
+      self.local_changes(&resolution, guard.state(), force || self.keep_going)?
+    {
       return Err(Error::Install(InstallError::LocalChanges { id, changes }));
     }
 
@@ -1490,16 +1589,30 @@ impl Session {
         continue;
       };
 
-      let placed = self
-        .install_package(
-          package,
-          artifact,
-          guard.state(),
-          &downloader,
-          progress,
-          &mut warnings,
-        )
-        .await
+      let changes = if self.keep_going && !force {
+        Self::changes_lost(package, guard.state())?
+      } else {
+        None
+      };
+      let placed = match changes {
+        Some(changes) => Err(Error::Install(InstallError::LocalChanges {
+          id: package.id().clone(),
+          changes,
+        })),
+        None => {
+          self
+            .install_package(
+              package,
+              artifact,
+              guard.state(),
+              &downloader,
+              progress,
+              &mut warnings,
+            )
+            .await
+        }
+      };
+      let placed = placed
         // Recorded before the transaction lets go of what undoes it, so a
         // state that cannot be written costs the package, not the record of
         // files that stay on disk.
@@ -1719,6 +1832,14 @@ impl Session {
       .filter(|rule| package.formats.installs(&rule.format))
       .cloned()
       .collect();
+    // A preference the archive turns out not to meet is no reason to refuse
+    // it, as one its source does not claim is not; only a choice is.
+    let narrowed_by_choice = package.formats.keep == package.formats.chosen;
+    let chosen = if chosen.is_empty() && !narrowed_by_choice {
+      rules.to_vec()
+    } else {
+      chosen
+    };
     let chosen = if artifact.derive_install {
       install::derive::for_this_machine(&extract_root, chosen)
     } else {
@@ -1792,6 +1913,16 @@ impl Session {
 
   /// Describes what removing `ids` would do, including why a dependency is kept.
   pub fn plan_remove(&self, ids: &[PackageId]) -> Result<RemovalPlan> {
+    self.plan_removal(ids, false)
+  }
+
+  /// What an `import --prune` removes, `plan`'s [`InstallPlan::prune`]:
+  /// each package whole, whatever formats the file gives for it.
+  pub fn plan_prune(&self, plan: &InstallPlan) -> Result<RemovalPlan> {
+    self.plan_removal(&plan.prune, true)
+  }
+
+  fn plan_removal(&self, ids: &[PackageId], whole: bool) -> Result<RemovalPlan> {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
     self.recover_before_planning();
     let state = crate::state::load(&self.layout)?;
@@ -1804,7 +1935,11 @@ impl Session {
       let installed = state
         .get(id)
         .ok_or_else(|| Error::State(StateError::NotInstalled { id: id.clone() }))?;
-      let partial = self.removing_formats(installed)?;
+      let partial = if whole {
+        None
+      } else {
+        self.removing_formats(installed)?
+      };
       if partial.is_none() {
         full.push(id.clone());
       }
@@ -1863,9 +1998,9 @@ impl Session {
     let Ok(index) = self.index() else {
       return Vec::new();
     };
-    let detected = self.externals_present(index);
     let removing: BTreeSet<PackageId> = ids.iter().cloned().collect();
-    engine::stranded_by_removal(index, state, &removing, detected)
+    let detected = self.engines_without(index, state, &removing);
+    engine::stranded_by_removal(index, state, &removing, &detected)
       .into_iter()
       .map(|found| StrandedContent {
         id: found.package.to_string(),
@@ -1936,15 +2071,17 @@ impl Session {
   pub fn remove(&self, ids: &[PackageId], force: bool) -> Result<RemoveOutcome> {
     self.require_locations(&[LocationKind::Libraries, LocationKind::Plugins])?;
     let mut guard = self.lock_for_changes()?;
-    self.remove_locked(&mut guard, ids, force)
+    self.remove_locked(&mut guard, ids, force, false)
   }
 
-  /// [`Session::remove`], under the lock the caller holds.
+  /// [`Session::remove`], under the lock the caller holds; `whole` for
+  /// packages that go entirely, whatever formats the command was told.
   fn remove_locked(
     &self,
     guard: &mut StateGuard,
     ids: &[PackageId],
     force: bool,
+    whole: bool,
   ) -> Result<RemoveOutcome> {
     let mut removed = Vec::new();
     let mut kept_files = Vec::new();
@@ -1976,7 +2113,11 @@ impl Session {
 
       // Taking some of its formats leaves the package installed, so
       // nothing that needs it loses it.
-      let partial = self.removing_formats(&installed)?;
+      let partial = if whole {
+        None
+      } else {
+        self.removing_formats(&installed)?
+      };
       // §23: never take a package that something else still needs.
       let dependents: Vec<PackageId> = guard
         .state()
@@ -2204,6 +2345,7 @@ impl Session {
       &BTreeSet::new(),
       &[],
       &survey.holding,
+      &NO_VERSIONS,
     );
 
     for package in state.packages.values() {
@@ -2212,7 +2354,8 @@ impl Session {
       // resolver said. One a package needs is said to be held only where
       // there is something newer to be held from.
       let (reason, by, detail) = match frozen.get(&package.id) {
-        None => (None, None, None),
+        // A pin holds it, which is said as for any pinned package.
+        None | Some(resolver::Frozen::Pinned) => (None, None, None),
         Some(resolver::Frozen::NotCarried) if complete => {
           (Some(UnavailableReason::NotCarried), None, None)
         }
@@ -2253,32 +2396,45 @@ impl Session {
         held.detail = detail;
         held
       });
-      if frozen.contains_key(&package.id) {
+      let stays = frozen
+        .get(&package.id)
+        .is_some_and(|why| *why != resolver::Frozen::Pinned);
+      if stays {
         survey.held.insert(package.id.clone());
       }
+      // A pack has no release of its own worth a line: its members' are.
+      let is_pack = index
+        .packages
+        .get(&package.id)
+        .is_some_and(|entry| entry.manifest.kind == PackageKind::Pack);
       if let Some(held) = held {
         survey.outdated.unavailable.push(held);
+      } else if !stays
+        && !is_pack
+        && reach.contains(&package.id)
+        && let Some(version) = resolved
+          .get(&package.id)
+          .filter(|version| ***version != package.version)
+      {
+        // The release the resolution lands on, whichever way it lies: a pin
+        // to another version moves it there, and a release its source
+        // withdrew is left even for an older one. Where what stays
+        // installed requires an older release, `upgrade` leaves it, and so
+        // does this.
+        let mut update = AvailableUpdate::of(package, version);
+        update.pinned = None;
+        survey.outdated.updates.push(update);
       } else if let Some(available) = &newest
-        && !frozen.contains_key(&package.id)
+        && !stays
       {
         if reach.contains(&package.id) {
-          // §27: a pinned package resolves to its pin, and the release it
-          // is held from is reported, not hidden. Otherwise the release
-          // the resolution lands on; where what stays installed requires
-          // an older one, `upgrade` leaves it too, and so does this.
-          let lands_on = if package.is_pinned() {
-            Some(available)
-          } else {
-            resolved
-              .get(&package.id)
-              .copied()
-              .filter(|version| **version > package.version)
-          };
-          if let Some(version) = lands_on {
+          // §27: a pinned package stays at its pin, and the release it is
+          // held from is reported, not hidden.
+          if package.pin.as_ref() == Some(&package.version) {
             survey
               .outdated
               .updates
-              .push(AvailableUpdate::of(package, version));
+              .push(AvailableUpdate::of(package, available));
           }
         } else {
           survey.outdated.unavailable.push(Unavailable::of(
@@ -2346,6 +2502,7 @@ impl Session {
           target: &self.target,
           state,
           detected_externals: detected,
+          hold_others: false,
           force: false,
           required_versions: &NO_VERSIONS,
           leaving: &NO_PACKAGES,
@@ -2470,7 +2627,7 @@ impl Session {
     // does not list, since nothing explicit reaches it.
     for id in ids {
       let package = state.get(id).expect("checked above");
-      if package.is_pinned()
+      if package.pin.as_ref() == Some(&package.version)
         && !survey.held.contains(id)
         && !held.updates.iter().any(|update| update.id == id.as_str())
         && let Some(available) = survey.newest.get(id)
@@ -2509,7 +2666,7 @@ impl Session {
   pub fn plan_autoremove(&self) -> Result<RemovalPlan> {
     let state = crate::state::load(&self.layout)?;
     let (remove, kept) = self.autoremove_candidates(&state)?;
-    let mut plan = self.plan_remove(&remove)?;
+    let mut plan = self.plan_removal(&remove, true)?;
     plan.kept = kept;
     Ok(plan)
   }
@@ -2539,7 +2696,7 @@ impl Session {
         id: id.clone(),
       }));
     }
-    let mut outcome = self.remove_locked(&mut guard, &present, false)?;
+    let mut outcome = self.remove_locked(&mut guard, &present, false, true)?;
     outcome.no_longer_installed = gone.iter().map(ToString::to_string).collect();
     Ok(outcome)
   }
@@ -2550,12 +2707,12 @@ impl Session {
       return Ok((Vec::new(), Vec::new()));
     }
     let index = self.index()?;
-    let detected = self.externals_present(index);
 
     let mut kept = Vec::new();
     // Each pass takes at least one package out of `remove`, so this ends.
     loop {
-      let stranded = engine::stranded_by_removal(index, state, &remove, detected);
+      let detected = self.engines_without(index, state, &remove);
+      let stranded = engine::stranded_by_removal(index, state, &remove, &detected);
       let mut keeping: BTreeSet<&PackageId> = BTreeSet::new();
       for found in &stranded {
         for engine in found.engines.iter().filter(|e| remove.contains(*e)) {
@@ -2757,8 +2914,12 @@ impl Session {
   /// dropped: the file exists to reproduce an installation, so losing the
   /// pins that make it reproducible is exactly the thing worth saying out
   /// loud.
-  fn reapply_pins(&self, pins: Vec<(PackageId, Version)>) -> Result<(Vec<String>, Vec<String>)> {
-    if pins.is_empty() {
+  fn reapply_pins(
+    &self,
+    pins: Vec<(PackageId, Version)>,
+    lifted: &[PackageId],
+  ) -> Result<(Vec<String>, Vec<String>)> {
+    if pins.is_empty() && lifted.is_empty() {
       return Ok((Vec::new(), Vec::new()));
     }
     let mut guard = StateGuard::acquire(&self.layout)?;
@@ -2773,8 +2934,36 @@ impl Session {
         None => skipped.push(format!("{id} {version} (not installed)")),
       }
     }
+    for id in lifted {
+      if let Some(installed) = guard.state_mut().packages.get_mut(id) {
+        installed.pin = None;
+      }
+    }
     guard.commit()?;
     Ok((applied, skipped))
+  }
+
+  /// The pins an import of `file` changes among the packages `state` has:
+  /// those the file carries, and one at another version than the file asks
+  /// for and does not pin. That pin lost to the file, and left in place the
+  /// next `upgrade` would move the package back to it.
+  fn import_pins(file: &EnvFile, state: &State) -> Vec<PinChange> {
+    file
+      .packages
+      .iter()
+      .filter_map(|entry| {
+        let installed = state.get(&entry.id)?;
+        let pin = match (&entry.pin, &entry.version, &installed.pin) {
+          (Some(pin), _, _) => Some(pin.clone()),
+          (None, Some(wanted), Some(pin)) if wanted != pin => None,
+          _ => return None,
+        };
+        (pin != installed.pin).then(|| PinChange {
+          id: entry.id.clone(),
+          pin,
+        })
+      })
+      .collect()
   }
 
   /// Holds a package at its installed version, or at a named one (§27).
@@ -2929,7 +3118,7 @@ impl Session {
       // case a release it kept at the version installed still needs one.
       let removing = Self::still_unneeded(removing, guard.state());
       let pruned = if prune_withheld.is_none() && !prune_held_for_failures && !removing.is_empty() {
-        Some(self.remove_locked(&mut guard, &removing, false)?)
+        Some(self.remove_locked(&mut guard, &removing, false, true)?)
       } else {
         None
       };
@@ -2953,7 +3142,15 @@ impl Session {
     // Pins are reapplied afterwards: a pin is state about the user's
     // intent, and applying it before the package exists would be writing
     // state for something not installed.
-    let (reapplied_pins, skipped_pins) = self.reapply_pins(file.pins())?;
+    let state = crate::state::load(&self.layout)?;
+    let lifted: Vec<PackageId> = Self::import_pins(file, &state)
+      .into_iter()
+      .filter(|change| change.pin.is_none())
+      // Still where the pin held it, when its install failed.
+      .filter(|change| state.get(&change.id).map(|p| &p.version) == required.get(&change.id))
+      .map(|change| change.id)
+      .collect();
+    let (reapplied_pins, skipped_pins) = self.reapply_pins(file.pins(), &lifted)?;
     let state = crate::state::load(&self.layout)?;
     let (requested, dependency) = Self::import_marks(file, prune, &state);
     self.apply_marks(&requested, &dependency)?;
@@ -2962,6 +3159,7 @@ impl Session {
       installed: outcome,
       reapplied_pins,
       skipped_pins,
+      lifted_pins: lifted.iter().map(ToString::to_string).collect(),
       pruned,
       prune_withheld,
       prune_kept,
@@ -3096,6 +3294,7 @@ impl Session {
             target: &self.target,
             state,
             detected_externals: detected,
+            hold_others: true,
             force: false,
             required_versions: required,
             leaving: &leaving,
@@ -3146,6 +3345,7 @@ impl Session {
     let (requested, dependency) = Self::import_marks(file, prune, &state);
     plan.marked_requested = requested;
     plan.marked_dependency = dependency;
+    plan.pins = Self::import_pins(file, &state);
     Ok(plan)
   }
 
@@ -3339,6 +3539,8 @@ impl Storage {
   /// goes back to every format offered. Changes nothing installed: a
   /// package keeps its formats until it is installed again.
   pub fn set_formats(&self, formats: Option<BTreeSet<Format>>) -> Result<Option<Vec<Format>>> {
+    // Under the same lock as a location: both are written to one file.
+    let _guard = StateGuard::acquire(&self.home)?;
     let mut config = Config::load(&self.home)?;
     config.formats = formats.map(|formats| formats.into_iter().collect());
     config.save(&self.home)?;
@@ -3422,10 +3624,11 @@ impl Storage {
 
   fn change(&self, kind: LocationKind, path: Option<PathBuf>) -> Result<Vec<LocationSummary>> {
     // Under the state lock, so an install in another terminal cannot land
-    // in the old location between the check and the save.
+    // in the old location between the check and the save, and read under
+    // it, so a change made in another terminal is not undone.
+    let guard = StateGuard::acquire(&self.home)?;
     let before_config = Config::load(&self.home)?;
     let before = self.located(&before_config);
-    let guard = StateGuard::acquire(&before)?;
 
     let mut config = before_config.clone();
     config.locations.set(kind, path);
@@ -3446,6 +3649,26 @@ impl Storage {
   /// the same reason.
   fn refuse_nesting(&self, after: &Layout, kind: LocationKind) -> Result<()> {
     let Some(chosen) = after.locations().get(kind) else {
+      // Back at its default, which another location may have been put
+      // around or inside meanwhile. Only what the user chose: the defaults
+      // are laid out beside one another.
+      let defaults = Self::roots(after, kind);
+      for other in LocationKind::ALL.into_iter().filter(|other| *other != kind) {
+        let Some(other) = after.locations().get(other) else {
+          continue;
+        };
+        if let Some(default) = defaults
+          .iter()
+          .find(|default| default.starts_with(other) || other.starts_with(default))
+        {
+          return Err(Error::InvalidArgument(format!(
+            "the default {kind} location, {}, overlaps {}, which Luthier now uses for something \
+             else; move that first",
+            default.display(),
+            other.display()
+          )));
+        }
+      }
       return Ok(());
     };
     // A format with no directory of its own is part of `plugins`, not a
@@ -3523,8 +3746,10 @@ impl Storage {
 /// which packages need work, and about how many bytes that is, or the plan the
 /// user approved is not the plan that runs.
 struct ArtifactSizes {
-  /// Every artifact that would be fetched.
+  /// Every artifact that would be installed.
   total: u64,
+  /// What of it the cache does not hold yet, all of it or the start.
+  to_fetch: u64,
   /// The largest single one, which is all the workspace ever holds at once.
   largest: u64,
   /// The same bytes, by the root each package is installed under.
@@ -3534,13 +3759,19 @@ struct ArtifactSizes {
 impl ArtifactSizes {
   fn of(resolution: &Resolution<'_>, layout: &Layout) -> Self {
     let mut total = 0;
+    let mut to_fetch = 0;
     let mut largest = 0;
+    let cache = layout.artifact_cache_dir();
+    let held = |name: String| std::fs::metadata(cache.join(name)).map_or(0, |m| m.len());
     let mut by_root = BTreeMap::new();
     for package in resolution.to_install() {
-      let Some(size) = package.artifact.and_then(|a| a.size) else {
+      let Some((artifact, size)) = package.artifact.and_then(|a| Some((a, a.size?))) else {
         continue;
       };
       total += size;
+      let sha256 = &artifact.checksum.sha256;
+      let have = held(sha256.to_string()).max(held(format!("{sha256}.part")));
+      to_fetch += size.saturating_sub(have);
       largest = largest.max(size);
       *by_root
         .entry(Self::root_of(&package.formats.install, layout))
@@ -3548,6 +3779,7 @@ impl ArtifactSizes {
     }
     Self {
       total,
+      to_fetch,
       largest,
       by_root,
     }
@@ -3628,6 +3860,10 @@ pub struct ImportOutcome {
   /// Pins the file carried for packages this import did not install.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub skipped_pins: Vec<String>,
+  /// Packages whose pin, to another version than the file asks for, was
+  /// lifted.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub lifted_pins: Vec<String>,
   /// What `--prune` removed, when it removed anything.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub pruned: Option<RemoveOutcome>,
@@ -3670,6 +3906,8 @@ fn published_name(url: &url::Url) -> String {
 pub enum Prepare<'a> {
   Search,
   Info(&'a str),
+  /// `pin` at a named version, which has to be one its source publishes.
+  Pin(&'a str),
   Install(&'a [String]),
   /// `upgrade`; the packages named, or none for everything.
   Upgrade(&'a [String]),
@@ -3981,6 +4219,10 @@ pub struct InstallPlan {
   /// recorded as dependencies.
   #[serde(skip_serializing_if = "Vec::is_empty")]
   pub marked_dependency: Vec<PackageId>,
+  /// For an import, the pins of packages already installed it sets or
+  /// lifts.
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub pins: Vec<PinChange>,
   /// Installed packages it leaves exactly as they are, resolved from the
   /// state because no source can supply them, or because one of those
   /// needs them at the version installed.
@@ -4008,6 +4250,13 @@ pub struct InstallPlan {
   /// and packages nothing can upgrade any more.
   #[serde(skip_serializing_if = "Outdated::is_empty")]
   pub held_back: Outdated,
+}
+
+/// A pin an import sets, or with `None` lifts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PinChange {
+  pub id: PackageId,
+  pub pin: Option<Version>,
 }
 
 /// One source, and where it sits in the precedence order.
@@ -4099,7 +4348,9 @@ impl InstallPlan {
     !self.is_blocked()
       && self.actionable().next().is_none()
       && self.prune.is_empty()
-      && !(self.marked_requested.is_empty() && self.marked_dependency.is_empty())
+      && !(self.marked_requested.is_empty()
+        && self.marked_dependency.is_empty()
+        && self.pins.is_empty())
   }
 
   pub fn total_download_bytes(&self) -> u64 {

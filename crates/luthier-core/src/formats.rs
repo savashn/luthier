@@ -92,8 +92,15 @@ impl FormatSelection {
     let offered = artifact.map(offered).unwrap_or_default();
     let (plugins, fixed): (BTreeSet<Format>, BTreeSet<Format>) =
       offered.iter().cloned().partition(is_choosable);
+    // A choice a release cannot meet waits for one that can.
+    let waiting = |mut effective: Effective| {
+      effective.chosen = installed
+        .and_then(|package| package.chosen_formats.as_ref())
+        .map(|chosen| chosen.iter().cloned().collect());
+      effective
+    };
     if plugins.is_empty() {
-      return Ok(Effective::everything(offered, false));
+      return Ok(waiting(Effective::everything(offered, false)));
     }
     // Narrowed to `wanted`: what it offers of them, and the rules for
     // exactly those. A release whose rules are read from its archive may
@@ -141,7 +148,31 @@ impl FormatSelection {
     if let Some(kept) = kept {
       return Ok(narrowed(&kept, Some(kept.clone()), false));
     }
-    Ok(self.unchosen(&plugins, offered, narrowed, false))
+    Ok(waiting(self.unchosen(&plugins, offered, narrowed, false)))
+  }
+
+  /// Whether this command chooses other formats for `installed` than it
+  /// has, both as recorded and as installed.
+  pub fn asks_to_change(&self, id: &PackageId, installed: &InstalledPackage) -> bool {
+    let Some(wanted) = self
+      .per_package
+      .get(id)
+      .or(self.chosen.as_ref())
+      .filter(|wanted| !wanted.is_empty())
+    else {
+      return false;
+    };
+    let has: BTreeSet<&Format> = installed
+      .formats
+      .iter()
+      .filter(|f| is_choosable(f))
+      .collect();
+    let recorded: Option<BTreeSet<&Format>> = installed
+      .chosen_formats
+      .as_ref()
+      .map(|f| f.iter().collect());
+    let wanted: BTreeSet<&Format> = wanted.iter().collect();
+    wanted != has && Some(wanted) != recorded
   }
 
   /// What a package nobody chose for installs: the preference, where it
@@ -264,14 +295,19 @@ pub fn from_ticks(
   shown: &BTreeSet<Format>,
   ticked: &BTreeSet<Format>,
 ) -> Ticked {
-  let ticked: BTreeSet<Format> = ticked.intersection(offered).cloned().collect();
+  // Nothing can be ticked of a format the newest release no longer has, so
+  // what is installed in one is neither kept nor taken away by a tick.
+  let among = |formats: &BTreeSet<Format>| -> BTreeSet<Format> {
+    formats.intersection(offered).cloned().collect()
+  };
+  let (ticked, installed, shown) = (among(ticked), among(installed), among(shown));
   if offered.len() > 1 && ticked.is_empty() {
     return Ticked::Nothing;
   }
-  if !installed.is_empty() && ticked.is_subset(installed) && &ticked != installed {
+  if !installed.is_empty() && ticked.is_subset(&installed) && ticked != installed {
     return Ticked::Remove(installed.difference(&ticked).cloned().collect());
   }
-  if offered.len() <= 1 || &ticked == shown {
+  if offered.len() <= 1 || ticked == shown {
     return Ticked::Install(None);
   }
   if &ticked == offered {
@@ -716,6 +752,16 @@ mod tests {
   }
 
   #[test]
+  fn a_format_installed_and_no_longer_offered_is_not_taken_by_a_tick() {
+    let offered = set(&[Format::Clap, Format::Vst3]);
+    let installed = set(&[Format::Clap, Format::Lv2]);
+    assert_eq!(
+      from_ticks(&offered, &installed, &installed, &set(&[Format::Clap])),
+      Ticked::Install(None)
+    );
+  }
+
+  #[test]
   fn a_tick_for_a_format_not_offered_counts_for_nothing() {
     let offered = set(&[Format::Clap, Format::Vst3]);
     assert_eq!(
@@ -730,5 +776,30 @@ mod tests {
     assert!(parse_list(["library"]).is_err());
     assert!(parse_list(["vst2"]).is_err());
     assert!(parse_list([""]).is_err());
+  }
+
+  #[test]
+  fn a_choice_a_release_cannot_meet_waits_for_one_that_can() {
+    let package = installed_choosing(Some(&[Format::Lv2]));
+    let found = FormatSelection::DEFAULT
+      .effective(
+        &id(),
+        true,
+        Some(&artifact(&[Format::Clap, Format::Vst3])),
+        Some(&package),
+      )
+      .unwrap();
+    assert_eq!(found.install, set(&[Format::Clap, Format::Vst3]));
+    assert_eq!(found.chosen, Some(set(&[Format::Lv2])));
+    assert!(found.satisfied_by(&package));
+  }
+
+  #[test]
+  fn asking_for_what_a_package_has_is_no_change() {
+    let mut package = installed_choosing(None);
+    package.formats = vec![Format::Clap];
+    assert!(!chosen(&[Format::Clap]).asks_to_change(&id(), &package));
+    assert!(chosen(&[Format::Vst3]).asks_to_change(&id(), &package));
+    assert!(!FormatSelection::DEFAULT.asks_to_change(&id(), &package));
   }
 }

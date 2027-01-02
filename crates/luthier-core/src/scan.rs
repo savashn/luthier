@@ -138,7 +138,7 @@ pub fn locate_external<'w>(
   plugins: &dyn Fn() -> &'w SystemPlugins,
   manifest: &Manifest,
 ) -> Option<PathBuf> {
-  locate(layout, plugins, &manifest.detect)
+  locate(layout, plugins, &manifest.detect, &|_| true)
 }
 
 /// Engines the merged index knows — the built-in list plus any source's
@@ -154,6 +154,29 @@ pub fn detect_engines<'w>(
   plugins: &dyn Fn() -> &'w SystemPlugins,
   index: &RegistryIndex,
 ) -> BTreeSet<PackageId> {
+  detect_engines_besides(layout, plugins, index, &BTreeSet::new())
+}
+
+/// [`detect_engines`], not counting the copies in `ignoring`: those a
+/// package about to be removed installed.
+pub fn detect_engines_besides<'w>(
+  layout: &Layout,
+  plugins: &dyn Fn() -> &'w SystemPlugins,
+  index: &RegistryIndex,
+  ignoring: &BTreeSet<&Path>,
+) -> BTreeSet<PackageId> {
+  // By where each really is: a managed copy may be reached through a link
+  // in a directory hosts search.
+  let ignoring: BTreeSet<PathBuf> = ignoring
+    .iter()
+    .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+    .collect();
+  let counts = |path: &Path| {
+    ignoring.is_empty()
+      || path
+        .canonicalize()
+        .map_or(true, |real| !ignoring.contains(&real))
+  };
   index
     .engines
     .iter()
@@ -163,8 +186,8 @@ pub fn detect_engines<'w>(
         .get(&engine.package)
         .map(|entry| entry.manifest.detect.as_slice())
         .unwrap_or_default();
-      locate(layout, plugins, &engine.detect)
-        .or_else(|| locate(layout, plugins, from_manifest))
+      locate(layout, plugins, &engine.detect, &counts)
+        .or_else(|| locate(layout, plugins, from_manifest, &counts))
         .is_some()
     })
     .map(|engine| engine.package.clone())
@@ -272,15 +295,21 @@ impl SystemPlugins {
   }
 
   /// The first copy of a plugin named `name` the walk found that is still
-  /// there, in the order of the system roots and then of names: what
-  /// detection asks, for which the managed copy counts as much as any.
-  pub fn any_copy(&self, format: &Format, name: &str) -> Option<PathBuf> {
+  /// there and `counts`, in the order of the system roots and then of
+  /// names: what detection asks, for which the managed copy counts as much
+  /// as any.
+  fn any_copy(
+    &self,
+    format: &Format,
+    name: &str,
+    counts: &dyn Fn(&Path) -> bool,
+  ) -> Option<PathBuf> {
     self
       .found
       .get(&(format.clone(), name.to_string()))?
       .iter()
       .map(|found| &found.path)
-      .find(|path| path.exists())
+      .find(|path| path.exists() && counts(path))
       .cloned()
   }
 }
@@ -362,6 +391,7 @@ fn locate<'w>(
   layout: &Layout,
   plugins: &dyn Fn() -> &'w SystemPlugins,
   rules: &[DetectRule],
+  counts: &dyn Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
   let at_top = |rule: &DetectRule| {
     let name = rule.name.as_str();
@@ -375,12 +405,12 @@ fn locate<'w>(
           .map(PathBuf::as_path),
       )
       .map(|root| root.join(name))
-      .find(|path| path.exists())
+      .find(|path| path.exists() && counts(path))
   };
   rules.iter().find_map(at_top).or_else(|| {
     rules
       .iter()
-      .find_map(|rule| plugins().any_copy(&rule.format, rule.name.as_str()))
+      .find_map(|rule| plugins().any_copy(&rule.format, rule.name.as_str(), counts))
   })
 }
 

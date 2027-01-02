@@ -220,8 +220,17 @@ impl Reporter {
          recorded, so `autoremove` removes it once nothing needs it."
       ));
     }
+    for change in &plan.pins {
+      self.note(match &change.pin {
+        Some(version) => format!("{} is pinned to {version}, as the file has it.", change.id),
+        None => format!(
+          "{} is no longer pinned: the file asks for another version than its pin.",
+          change.id
+        ),
+      });
+    }
     if actionable.is_empty() {
-      if plan.marked_requested.is_empty() && plan.marked_dependency.is_empty() {
+      if !plan.only_marks() {
         self.note("Everything requested is already installed.");
       }
     } else {
@@ -311,7 +320,7 @@ impl Reporter {
 
   /// An import with nothing to install or remove.
   pub fn import_unchanged(&self, plan: &InstallPlan) {
-    if plan.marked_requested.is_empty() && plan.marked_dependency.is_empty() {
+    if !plan.only_marks() {
       self.note("Nothing to do; the installation already matches.");
     } else {
       self.note("Nothing else to do; the installation now matches.");
@@ -418,6 +427,11 @@ impl Reporter {
     self.install_outcome(&outcome.installed, previewed);
     for pin in &outcome.reapplied_pins {
       self.note(format!("Reapplied pin: {pin}"));
+    }
+    for id in &outcome.lifted_pins {
+      self.note(format!(
+        "Lifted the pin of {id}: the file asks for another version"
+      ));
     }
     for pin in &outcome.skipped_pins {
       self.warn(format!("pin not reapplied: {pin}"));

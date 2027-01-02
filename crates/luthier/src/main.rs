@@ -261,6 +261,10 @@ fn prepared<'a>(cli: &'a Cli, import_file: Option<&'a EnvFile>) -> Option<Prepar
     Command::Update => Prepare::Update,
     Command::Remove { .. } => Prepare::Remove,
     Command::Autoremove { .. } => Prepare::Autoremove,
+    Command::Pin {
+      package,
+      version: Some(_),
+    } => Prepare::Pin(package),
     _ => return None,
   })
 }
@@ -344,6 +348,10 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
       | Command::Remove { .. }
       | Command::Autoremove { .. }
       | Command::Import { .. }
+      | Command::Pin {
+        version: Some(_),
+        ..
+      }
   ) {
     for outcome in session.refresh_due().await {
       reporter.automatic_refresh(&outcome);
@@ -407,7 +415,7 @@ async fn run(cli: &Cli, reporter: &Reporter) -> Result<()> {
       }
       if !prunable.is_empty() {
         reporter.note("\nNot in the file, so removed:");
-        reporter.removal_preview(&session.plan_remove(&prunable)?);
+        reporter.removal_preview(&session.plan_prune(&plan)?);
       }
       if !confirm(global, "\nProceed?")? {
         return Err(Error::Cancelled);

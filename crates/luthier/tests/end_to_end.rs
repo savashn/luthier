@@ -5063,3 +5063,227 @@ fn pictures_kept_in_the_cache_are_listed_and_cleaned() {
   assert!(cleaned.contains("Removed 1 file"), "{cleaned}");
   assert!(!images.join("0123abcd.png").exists());
 }
+
+// ------------------------------------------------ plans and their edges --
+
+fn add_all(fixture: &Fixture, ids: &[&str]) {
+  for id in ids {
+    let artifact = fixture.make_artifact(&capitalise(id));
+    fixture.add_plugin(id, "1.0.0", &artifact, &[]);
+  }
+}
+
+fn json_of(command: &mut Command) -> serde_json::Value {
+  serde_json::from_str(&run_ok(command)).unwrap()
+}
+
+#[test]
+fn keep_going_leaves_only_the_package_with_changes() {
+  let fixture = Fixture::new();
+  add_all(&fixture, &["edited", "zeta"]);
+  run_ok(fixture.luthier().args(["install", "edited", "zeta"]));
+  let clap = fixture.clap_dir().join("Edited.clap");
+  std::fs::write(&clap, b"mine").unwrap();
+  add_release(&fixture, "edited", "1.1.0", &[]);
+  add_release(&fixture, "zeta", "1.1.0", &[]);
+
+  // Without it, nothing is upgraded.
+  let output = fixture
+    .luthier()
+    .args(["install", "edited", "zeta"])
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+
+  let output = fixture
+    .luthier()
+    .args(["--json", "install", "--keep-going", "edited", "zeta"])
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+  let outcome: serde_json::Value = serde_json::from_str(&stdout_of(&output)).unwrap();
+  assert_eq!(outcome["failed"][0]["id"], "edited", "{outcome}");
+  assert_eq!(outcome["installed"][0]["id"], "zeta", "{outcome}");
+  assert_eq!(std::fs::read(&clap).unwrap(), b"mine");
+}
+
+#[test]
+fn a_prune_removes_a_package_whole_whatever_formats_the_file_gives() {
+  let fixture = Fixture::new();
+  add_all(&fixture, &["one", "two"]);
+  run_ok(fixture.luthier().args(["install", "one", "two"]));
+  // Listed as a dependency nothing needs, so it goes.
+  let file = env_file_with(
+    &fixture,
+    "declared.toml",
+    &[("one", "explicit"), ("two", "dependency")],
+  );
+  let text = std::fs::read_to_string(&file).unwrap();
+  std::fs::write(&file, format!("{text}formats = [\"clap\"]\n")).unwrap();
+
+  run_ok(fixture.luthier().args(["import", "--prune"]).arg(&file));
+  assert_eq!(installed(&fixture), ["one"]);
+  assert!(!fixture.vst3_dir().join("Two.vst3").exists());
+}
+
+#[test]
+fn a_preference_an_archive_does_not_meet_installs_what_it_holds() {
+  // The source claims LV2, which the archive lacks. Preferring it is not
+  // asking for it.
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin_derived_claiming("testsynth", "1.0.0", &artifact, &["clap", "vst3", "lv2"]);
+  run_ok(fixture.luthier().args(["formats", "set", "lv2"]));
+  run_ok(fixture.luthier().args(["install", "testsynth"]));
+  assert_eq!(installed_formats(&fixture), (true, true));
+
+  // Asked for, it is refused.
+  let output = fixture
+    .luthier()
+    .args(["install", "testsynth", "--format", "lv2"])
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+}
+
+fn pin_of(fixture: &Fixture, id: &str) -> serde_json::Value {
+  json_of(fixture.luthier().args(["list", "--json"]))
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|p| p["id"] == id)
+    .unwrap()["pinned"]
+    .clone()
+}
+
+#[test]
+fn an_import_of_what_is_already_installed_still_applies_its_pins() {
+  let fixture = Fixture::new();
+  add_all(&fixture, &["kick"]);
+  run_ok(fixture.luthier().args(["install", "kick"]));
+  run_ok(fixture.luthier().args(["pin", "kick"]));
+  let file = fixture.dir.path().join("pinned.toml");
+  run_ok(fixture.luthier().args(["export", "--output"]).arg(&file));
+  run_ok(fixture.luthier().args(["unpin", "kick"]));
+
+  run_ok(fixture.luthier().arg("import").arg(&file));
+  assert_eq!(pin_of(&fixture, "kick"), "1.0.0");
+}
+
+#[test]
+fn an_import_that_moves_a_package_lifts_the_pin_it_overrides() {
+  let fixture = Fixture::new();
+  add_all(&fixture, &["kick"]);
+  run_ok(fixture.luthier().args(["install", "kick"]));
+  run_ok(fixture.luthier().args(["pin", "kick"]));
+  add_release(&fixture, "kick", "1.1.0", &[]);
+  let file = env_file_with(&fixture, "moved.toml", &[("kick", "explicit")]);
+  let text = std::fs::read_to_string(&file).unwrap();
+  std::fs::write(&file, format!("{text}version = \"1.1.0\"\n")).unwrap();
+
+  run_ok(fixture.luthier().arg("import").arg(&file));
+  assert!(pin_of(&fixture, "kick").is_null());
+  // Otherwise the next upgrade moved it back.
+  run_ok(fixture.luthier().arg("upgrade"));
+  assert!(run_ok(fixture.luthier().arg("list")).contains("1.1.0"));
+}
+
+#[test]
+fn outdated_lists_a_move_an_upgrade_makes_whichever_way_it_goes() {
+  let fixture = Fixture::new();
+  add_all(&fixture, &["back", "pinned"]);
+  add_release(&fixture, "back", "1.1.0", &[]);
+  run_ok(fixture.luthier().args(["install", "back", "pinned"]));
+  add_release(&fixture, "pinned", "1.1.0", &[]);
+  add_release(&fixture, "pinned", "1.2.0", &[]);
+  run_ok(fixture.luthier().args(["pin", "pinned", "1.1.0"]));
+  require(
+    &fixture,
+    "back",
+    "version = \"1.1.0\"\n",
+    "version = \"1.1.0\"\nyanked = \"broken\"\n",
+  );
+
+  let found = json_of(fixture.luthier().args(["outdated", "--json"]));
+  let updates: Vec<(&str, &str)> = found["updates"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|u| (u["id"].as_str().unwrap(), u["available"].as_str().unwrap()))
+    .collect();
+  assert_eq!(updates, [("back", "1.0.0"), ("pinned", "1.1.0")], "{found}");
+
+  let upgraded = run_ok(fixture.luthier().arg("upgrade"));
+  assert!(upgraded.contains("downgrade from 1.1.0"), "{upgraded}");
+  let list = run_ok(fixture.luthier().arg("list"));
+  assert!(list.contains("1.0.0") && list.contains("1.1.0"), "{list}");
+}
+
+#[test]
+fn removing_an_engine_looks_past_its_own_copy_for_another() {
+  // The only copy of the player is the one going, found by the engine list's
+  // own detect rule: it must not count as one the system provides.
+  let fixture = Fixture::new();
+  let kit = fixture.make_library_artifact("Kit");
+  fixture.add_library("kit", "1.0.0", "Kit", &kit);
+  require(
+    &fixture,
+    "kit",
+    "kind = \"library\"",
+    "kind = \"library\"\ncontent = [\"drumgizmo\"]",
+  );
+  add_all(&fixture, &["player"]);
+  std::fs::write(
+    fixture.registry().join("engines.toml"),
+    "schema = 1\n\n[[engine]]\npackage = \"player\"\nplays = [\"drumgizmo\"]\n\
+     detect = [{ format = \"clap\", name = \"Player.clap\" }]\n",
+  )
+  .unwrap();
+  run_ok(fixture.luthier().args(["install", "kit", "player"]));
+
+  let system = fixture.dir.path().join("system");
+  std::fs::create_dir_all(system.join("clap")).unwrap();
+  let plan = json_of(
+    fixture
+      .luthier_seeing(&system)
+      .args(["remove", "--json", "player"]),
+  );
+  assert_eq!(plan["stranded"][0]["id"], "kit", "{plan}");
+
+  // A distribution's copy stays, and plays it.
+  run_ok(fixture.luthier().args(["install", "player"]));
+  std::fs::write(system.join("clap/Player.clap"), elf_shared_object()).unwrap();
+  let plan = json_of(
+    fixture
+      .luthier_seeing(&system)
+      .args(["remove", "--json", "player"]),
+  );
+  assert!(plan.get("stranded").is_none(), "{plan}");
+}
+
+#[test]
+fn a_location_is_not_reset_into_one_that_now_holds_something_else() {
+  // The cache is put inside where plugins go by default, which is allowed
+  // while they are elsewhere.
+  let fixture = Fixture::new();
+  fixture.move_plugins();
+  let inside = fixture.clap_dir().join("cache");
+  std::fs::create_dir_all(&inside).unwrap();
+  run_ok(
+    fixture
+      .luthier()
+      .args(["location", "set", "cache"])
+      .arg(&inside),
+  );
+  let output = fixture
+    .luthier()
+    .args(["location", "reset", "plugins"])
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(2));
+  assert!(
+    String::from_utf8_lossy(&output.stderr).contains("overlaps"),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+}
