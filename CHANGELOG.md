@@ -49,10 +49,11 @@ about.
 
 ### Security
 
-- The desktop app's zbus is 5.19.2 and its zvariant 5.15.2, which fix
+- The desktop app's zbus is 5.19.3 and its zvariant 5.15.2, which fix
   RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741: one message from
   any program on the same D-Bus could cut the app off from it, use up memory
-  or make it panic. The command line uses neither.
+  or make it panic. They also fix RUSTSEC-2026-0752, a deadlock after which a
+  program stops answering on the D-Bus. The command line uses neither.
 
 ## [0.10.0] — 2026-12-21
 
