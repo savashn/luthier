@@ -609,7 +609,7 @@ in
       // optionalAttrs (formatDir "lv2" != null) {
         LV2_PATH = lib.concatStringsSep ":" [
           "${formatDir "lv2"}"
-          "\${LV2_PATH:-$HOME/.lv2:$HOME/.nix-profile/lib/lv2:/etc/profiles/per-user/$USER/lib/lv2:/run/current-system/sw/lib/lv2:/usr/lib/lv2:/usr/local/lib/lv2}"
+          "\${LV2_PATH:-$HOME/.lv2:$HOME/.nix-profile/lib/lv2:/etc/profiles/per-user/$USER/lib/lv2:/run/current-system/sw/lib/lv2:/usr/lib/lv2:/usr/local/lib/lv2:/usr/lib/${pkgs.stdenv.hostPlatform.parsed.cpu.name}-linux-gnu/lv2:/usr/lib64/lv2:/usr/local/lib64/lv2}"
         ];
       }
     );

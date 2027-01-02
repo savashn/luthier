@@ -239,7 +239,8 @@ Installs are journalled. Each item is staged in its final directory (so the
 rename is same-filesystem and therefore atomic), the journal is flushed, and
 only then is the rename performed. A failure part-way replays the journal
 backwards; a journal left behind by a killed process is replayed on the next
-run. The outcome is always the complete new state or the complete previous one,
+run. The journal and the backups of the version replaced are deleted only once
+the state file names the new one. The outcome is always the complete new state or the complete previous one,
 never a half-installed package.
 
 Before writing, each artifact is validated as what it claims to be: a CLAP must

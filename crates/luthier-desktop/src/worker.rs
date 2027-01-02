@@ -143,6 +143,8 @@ pub enum Job {
     id: String,
     formats: Option<BTreeSet<Format>>,
     force: bool,
+    /// The lines the user confirmed, which what it does must still come to.
+    shown: Vec<String>,
   },
   /// Removes `id`, or with `formats` only those of it.
   Remove {
@@ -192,6 +194,8 @@ pub enum Answer {
     generation: u64,
     results: Result<Outdated>,
     listing: Listing,
+    /// What could not be fetched to tell.
+    warnings: Vec<String>,
   },
   /// How many updates there are; nothing is said when it cannot be told,
   /// which the Updates page does, with the reason.
@@ -360,14 +364,15 @@ impl Batch {
         });
       }
       Some(Request::Outdated { generation }) => {
-        let (results, listing) = match outdated(options).await {
-          Ok((outdated, listing)) => (Ok(outdated), listing),
-          Err(e) => (Err(e), Listing::new()),
+        let (results, listing, warnings) = match outdated(options).await {
+          Ok((outdated, listing, warnings)) => (Ok(outdated), listing, warnings),
+          Err(e) => (Err(e), Listing::new(), Vec::new()),
         };
         deliver(Answer::Outdated {
           generation,
           results,
           listing,
+          warnings,
         });
       }
       _ => {}
@@ -422,7 +427,7 @@ impl Batch {
       }
     }
     if self.count_updates
-      && let Ok((outdated, _)) = outdated(options).await
+      && let Ok((outdated, _, _)) = outdated(options).await
     {
       deliver(Answer::UpdateCount(outdated.movable()));
     }
@@ -436,13 +441,14 @@ impl Batch {
 
 /// A session told which formats to install or remove `id` in, and holding
 /// its description: a package the listing carries in summary has its own
-/// document fetched first, as `luthier install` does.
+/// document fetched first, as `luthier install` does. With it, what could
+/// not be read or fetched, which the answer may be wrong for.
 async fn session_for(
   options: &Options,
   action: Action,
   id: &str,
   formats: Option<BTreeSet<Format>>,
-) -> Result<Session> {
+) -> Result<(Session, Vec<String>)> {
   let session = session(options)?.formats(formats, BTreeMap::new());
   let named: Vec<String> = (!id.is_empty())
     .then(|| id.to_owned())
@@ -454,8 +460,25 @@ async fn session_for(
     Action::Remove => Prepare::Remove,
     Action::Autoremove => Prepare::Autoremove,
   };
-  session.prepare(prepare).await?;
-  Ok(session)
+  let mut warnings = session.prepare(prepare).await?;
+  warnings.extend(unread(&session));
+  Ok((session, warnings))
+}
+
+/// The sources that could not be read, as the CLI warns of them.
+fn unread(session: &Session) -> impl Iterator<Item = String> {
+  session
+    .registry_problems()
+    .into_iter()
+    .map(|problem| format!("registry unavailable: {problem}"))
+}
+
+/// `error` with what to do about it, where core knows.
+pub fn told(error: &luthier_core::Error) -> String {
+  match error.hint() {
+    Some(hint) => format!("{error}   ·   {hint}"),
+    None => error.to_string(),
+  }
 }
 
 /// The packages `raw` names: one, or none for "every one".
@@ -510,6 +533,17 @@ fn install_summary(plan: &InstallPlan) -> PlanSummary {
       held.name, held.installed
     ));
   }
+  for external in &plan.missing_externals {
+    let hint = external.provisioning_hint.as_deref().unwrap_or_default();
+    lines.push(
+      format!(
+        "{} ({}) is required but is not installed. {hint}",
+        external.name, external.id
+      )
+      .trim_end()
+      .to_owned(),
+    );
+  }
   for unplayable in &plan.unplayable {
     lines.push(format!(
       "Nothing installed plays {}'s {} content; {}",
@@ -521,7 +555,7 @@ fn install_summary(plan: &InstallPlan) -> PlanSummary {
   }
   PlanSummary {
     nothing_to_do: plan.actionable().next().is_none() && plan.refusal().is_none(),
-    refusal: plan.refusal().map(|e| e.to_string()),
+    refusal: plan.refusal().map(|e| told(&e)),
     lines,
   }
 }
@@ -630,10 +664,10 @@ async fn plan(
   raw: &str,
   formats: Option<BTreeSet<Format>>,
 ) -> Result<Planned> {
-  let session = session_for(options, action, raw, formats.clone()).await?;
+  let (session, warnings) = session_for(options, action, raw, formats.clone()).await?;
   let ids = named(&session, raw)?;
   let id = raw.to_owned();
-  Ok(match action {
+  let mut planned = match action {
     Action::Install | Action::Reinstall => {
       let force = action == Action::Reinstall;
       let plan = session.plan_install(&ids, force)?;
@@ -646,13 +680,16 @@ async fn plan(
           &session.record_marks(&plan)?,
         )));
       }
-      let mut summary = install_summary(&plan);
-      if force && summary.refusal.is_none() {
-        summary.lines.extend(overwritten(&session, &plan)?);
-      }
+      let summary = summary_to_install(&session, &plan, force)?;
+      let shown = summary.lines.clone();
       Planned::Ask {
         summary,
-        job: Job::Install { id, formats, force },
+        job: Job::Install {
+          id,
+          formats,
+          force,
+          shown,
+        },
       }
     }
     Action::Upgrade => {
@@ -676,7 +713,20 @@ async fn plan(
         job: Job::Autoremove(Box::new(plan)),
       }
     }
-  })
+  };
+  if let Planned::Ask { summary, .. } = &mut planned {
+    summary.lines.extend(warnings);
+  }
+  Ok(planned)
+}
+
+/// The confirmation of an install, with what a reinstall overwrites.
+fn summary_to_install(session: &Session, plan: &InstallPlan, force: bool) -> Result<PlanSummary> {
+  let mut summary = install_summary(plan);
+  if force && summary.refusal.is_none() {
+    summary.lines.extend(overwritten(session, plan)?);
+  }
+  Ok(summary)
 }
 
 fn installed_said(outcome: &luthier_core::api::InstallOutcome) -> String {
@@ -737,7 +787,8 @@ fn removed_said(outcome: &luthier_core::api::RemoveOutcome) -> String {
 
 /// Carries out what the user confirmed. An install plans again, as
 /// `luthier` does after its question, and refuses with that plan's own
-/// verdict rather than letting the installer decide afresh; an upgrade and
+/// verdict rather than letting the installer decide afresh, and where it no
+/// longer comes to what was shown installs nothing; an upgrade and
 /// an autoremove carry out the plan shown, which core checks against what
 /// changed since.
 async fn execute(
@@ -747,11 +798,24 @@ async fn execute(
 ) -> Result<String> {
   let mut progress = Reporter::new(deliver);
   match job {
-    Job::Install { id, formats, force } => {
-      let session = session_for(options, Action::Install, &id, formats).await?;
+    Job::Install {
+      id,
+      formats,
+      force,
+      shown,
+    } => {
+      let (session, _) = session_for(options, Action::Install, &id, formats).await?;
       let ids = named(&session, &id)?;
-      if let Some(error) = session.plan_install(&ids, force)?.refusal() {
+      let plan = session.plan_install(&ids, force)?;
+      if let Some(error) = plan.refusal() {
         return Err(error);
+      }
+      if summary_to_install(&session, &plan, force)?.lines != shown {
+        return Ok(
+          "Nothing was installed: what it would do changed since it was shown. Ask for it \
+           again to see it as it is now."
+            .into(),
+        );
       }
       let outcome = session.install(&ids, force, &mut progress).await?;
       if let Some(error) = outcome.incomplete() {
@@ -763,7 +827,7 @@ async fn execute(
       if let Some(error) = plan.refusal() {
         return Err(error);
       }
-      let session = session_for(options, Action::Upgrade, &id, None).await?;
+      let (session, _) = session_for(options, Action::Upgrade, &id, None).await?;
       let outcome = session.upgrade(&plan, &mut progress).await?;
       if let Some(error) = outcome.incomplete() {
         return Err(error);
@@ -771,12 +835,12 @@ async fn execute(
       Ok(installed_said(&outcome))
     }
     Job::Remove { id, formats } => {
-      let session = session_for(options, Action::Remove, &id, formats).await?;
+      let (session, _) = session_for(options, Action::Remove, &id, formats).await?;
       let ids = named(&session, &id)?;
       Ok(removed_said(&session.remove(&ids, false)?))
     }
     Job::Autoremove(plan) => {
-      let session = session_for(options, Action::Autoremove, "", None).await?;
+      let (session, _) = session_for(options, Action::Autoremove, "", None).await?;
       Ok(removed_said(&session.autoremove(&plan)?))
     }
   }
@@ -919,10 +983,11 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 /// `luthier outdated`, with the lists fetched first as the CLI does.
-async fn outdated(options: &Options) -> Result<(Outdated, Listing)> {
+async fn outdated(options: &Options) -> Result<(Outdated, Listing, Vec<String>)> {
   let session = session(options)?;
-  session.prepare(Prepare::Outdated).await?;
-  Ok((session.outdated()?, listing(&session)))
+  let mut warnings = session.prepare(Prepare::Outdated).await?;
+  warnings.extend(unread(&session));
+  Ok((session.outdated()?, listing(&session), warnings))
 }
 
 /// What the lists say of every package. Only shown beside what is installed,
@@ -1019,7 +1084,9 @@ async fn startup(options: &Options) -> Option<String> {
   if outcomes.iter().any(|o| o.updated) {
     return Some("Package lists updated".into());
   }
-  None
+  // Nothing was fetched, and something may never have been.
+  let unread: Vec<String> = unread(&session).collect();
+  (!unread.is_empty()).then(|| unread.join("; "))
 }
 
 /// Fetches the lists, and says what came of it.
@@ -1800,6 +1867,47 @@ mod tests {
     );
     run(&source.options(), job).unwrap();
     assert_eq!(source.installed()["kick"].0, "2.0.0");
+  }
+
+  #[test]
+  fn an_install_that_changed_since_it_was_shown_places_nothing() {
+    let source = Source::new();
+    source.publish("kick", &["1.0.0"], &[]);
+    let (_, job) = plan_of(&source.options(), Action::Install, "kick");
+
+    source.publish("snare", &["1.0.0"], &[]);
+    source.publish("kick", &["1.0.0", "2.0.0"], &["snare"]);
+    let said = run(&source.options(), job).unwrap();
+    assert!(said.contains("changed since it was shown"), "{said}");
+    assert!(source.installed().is_empty());
+
+    let (_, job) = plan_of(&source.options(), Action::Install, "kick");
+    run(&source.options(), job).unwrap();
+    assert_eq!(source.installed()["kick"].0, "2.0.0");
+  }
+
+  #[test]
+  fn a_missing_requirement_is_shown_with_how_to_get_it() {
+    let source = Source::new();
+    std::fs::write(
+      source.dir.path().join("registry/plugins/engine.toml"),
+      "schema = 1\nid = \"engine\"\nname = \"Engine\"\nkind = \"external\"\n\
+       category = \"instrument\"\ndescription = \"Plays.\"\n\
+       provisioning_hint = \"Install it from your distribution.\"\n\
+       license = { kind = \"open-source\", spdx = \"MIT\" }\n\n\
+       [[detect]]\nformat = \"vst3\"\nname = \"no-such-engine.vst3\"\n",
+    )
+    .unwrap();
+    source.publish("kit", &["1.0.0"], &["engine"]);
+    let (shown, _) = plan_of(&source.options(), Action::Install, "kit");
+    assert!(shown.refusal.is_some());
+    assert!(
+      shown
+        .lines
+        .iter()
+        .any(|line| line.contains("Install it from your distribution.")),
+      "{shown:?}"
+    );
   }
 
   #[test]

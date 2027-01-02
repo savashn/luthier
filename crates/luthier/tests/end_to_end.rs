@@ -4042,7 +4042,7 @@ fn chosen_locations_receive_downloads_libraries_and_plugins() {
   let text = stdout_of(&exports);
   assert!(
     text.contains(&format!(
-      "CLAP_PATH=\"{}",
+      "CLAP_PATH='{}",
       disk.join("plugins/clap").display()
     )),
     "{text}"
@@ -5305,4 +5305,33 @@ fn a_release_with_an_archive_for_each_format_installs_the_one_asked_for() {
       .args(["install", "testsynth", "--format", "vst3"]),
   );
   assert_eq!(installed_formats(&fixture), (false, true));
+}
+
+#[test]
+fn a_location_named_as_shell_code_is_exported_not_run() {
+  let fixture = Fixture::new();
+  let marker = fixture.dir.path().join("ran");
+  let plugins = fixture
+    .dir
+    .path()
+    .join(format!("it's $(touch {}) `x` \"q\"", "ran"));
+  std::fs::create_dir_all(&plugins).unwrap();
+  run_ok(
+    fixture
+      .luthier()
+      .args(["location", "set", "plugins"])
+      .arg(&plugins),
+  );
+  let exports = run_ok(fixture.luthier().args(["location", "search-path"]));
+  let shell = Command::new("sh")
+    .current_dir(fixture.dir.path())
+    .arg("-c")
+    .arg(format!("{exports}\nprintf %s \"$CLAP_PATH\""))
+    .output()
+    .unwrap();
+  assert_eq!(
+    stdout_of(&shell),
+    plugins.join("clap").display().to_string()
+  );
+  assert!(!marker.exists());
 }

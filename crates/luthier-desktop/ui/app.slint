@@ -382,6 +382,10 @@ export component AppWindow inherits Window {
     callback ticks-changed();
     callback install-requested();
     callback remove-requested();
+    // Whether the details shown are those of the row selected, rather than of
+    // the one just left.
+    private property <bool> detail-is-of-row: root.current >= 0 && root.current < root.rows.length
+        && root.detail.id == root.rows[root.current].id;
     callback dialog-accepted();
     callback dialog-dismissed();
 
@@ -711,7 +715,7 @@ export component AppWindow inherits Window {
             if !event.modifiers.control && !root.help-open && root.area != Area.search && !root.job-running {
                 if event.text == "U" { root.upgrade-requested(true); return accept; }
                 if event.text == "u" && root.page == Page.updates && root.has-detail {
-                    root.upgrade-requested(false);
+                    if root.detail-is-of-row { root.upgrade-requested(false); }
                     return accept;
                 }
                 if event.text == "A" && root.page == Page.installed {
@@ -725,20 +729,25 @@ export component AppWindow inherits Window {
             if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail
                 && event.text == "o" && root.detail.links.length > 0 {
                 // Held down, it is still one page.
-                if !event.repeat && root.current >= 0 && root.detail.id == root.rows[root.current].id {
+                if !event.repeat && root.detail-is-of-row {
                     root.open-link(root.detail.links[0].url);
                 }
                 return accept;
             }
-            // Acting on the selected package, from the list or its details.
+            // Acting on the selected package, from the list or its details;
+            // not on the one just left, whose details are up until its own
+            // arrive.
             if !event.modifiers.control && !root.help-open && root.area != Area.search && root.has-detail && !root.job-running {
-                if event.text == "i" { root.install-requested(); return accept; }
+                if event.text == "i" {
+                    if root.detail-is-of-row { root.install-requested(); }
+                    return accept;
+                }
                 if (event.text == "x" || event.text == Key.Delete) && root.detail-installed {
-                    root.remove-requested();
+                    if root.detail-is-of-row { root.remove-requested(); }
                     return accept;
                 }
             }
-            if !event.modifiers.control && !root.help-open && root.area == Area.detail {
+            if !event.modifiers.control && !root.help-open && root.area == Area.detail && root.detail-is-of-row {
                 if event.text == "1" { root.toggle-tick("clap"); return accept; }
                 if event.text == "2" { root.toggle-tick("vst3"); return accept; }
                 if event.text == "3" { root.toggle-tick("lv2"); return accept; }

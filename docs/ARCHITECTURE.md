@@ -115,7 +115,8 @@ luthier install surge
        ├─ validate                FormatInstaller::validate
        ├─ stage → rename          InstallTransaction::place  (journalled)
        ├─ report system copies    scan::on_system        (every rule, once placed)
-       └─ record                  state::StateGuard::commit
+       ├─ record                  state::StateGuard::commit
+       └─ drop the journal and the backups of what was replaced
 ```
 
 Nothing is installed before verification, and nothing is recorded before it is
@@ -164,12 +165,14 @@ of each package the command names, and, for a command that resolves, of
 each installed one recorded as from that source and still a summary; a
 front end names its command (`Prepare`) and core decides the rest. The
 documents are kept beside the snapshot, and one nothing will read again is
-deleted. A kept document stands in for
-the summary for as long as the listing names the same version with the same
+deleted. What those packages depend on is fetched in turn. A kept document
+stands in for the summary for as long as the listing names the same version with the same
 files, so a package costs a request when first needed and again only once a
 new release is listed — not one per package per refresh, which with over
-four hundred Linux packages would undo what the trimmed listing saves. One
-that could not be fetched stays a summary: the resolver refuses it by name
+four hundred Linux packages would undo what the trimmed listing saves. Upstream can correct a URL or a
+checksum at the same version, which the listing does not show, so a download
+that is gone or does not match discards the document
+(`RegistryProvider::distrust`). One that could not be fetched stays a summary: the resolver refuses it by name
 (`ResolveError::OnlyListed`), and an installed one is held where it is as
 `Frozen::Unread`, never reported as having no build. A listing in full, as
 before #933, is read as it always was.

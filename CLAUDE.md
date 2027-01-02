@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 915 tests (254 the GUI's), fully offline
+cargo test --workspace                     # 966 tests (258 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -227,7 +227,8 @@ the crate map keeps that out of `luthier-manifest`.
   called by the CLI after `refresh_due` (and after `update`), decides in
   core what to fetch: the packages named, with retries (warned about
   offline), and for a resolving command the installed ones recorded as
-  from that source, impatiently; nothing for search/remove/autoremove. It
+  from that source, impatiently, and then what any of these depends on;
+  nothing for search/remove/autoremove. It
   refuses to run once the index is built (it is built once). Documents go
   from `plugins/<org>/<name>/index.json` into
   `<snapshot dir>/packages/`, beside the snapshot so `cache clean` keeps
@@ -414,6 +415,31 @@ the crate map keeps that out of `luthier-manifest`.
   A front end raises that rather than calling `install` and letting the
   installer re-derive a verdict from freshly-read state; two derivations can
   disagree, and then something nobody confirmed gets installed.
+- **An install is undone until the state names it.** The journal and the
+  backups of the version replaced outlive the placing and go only once the
+  state file is written; `install::recover_interrupted` reads the state to
+  tell which side a dead run fell on. It runs before installs, removals and
+  plans, must be safe to run twice, and keeps a journal it cannot read.
+- **Requirements found late are learned, then the walk starts again.** The
+  resolver does not backtrack, so a requirement met after its package was
+  decided goes into `Learned` and the walk runs again knowing it; otherwise
+  the answer depended on which ID sorts first. `ResolveRequest::hold_others`
+  is the same for installed packages the command does not touch: nothing is
+  moved past what one of them needs.
+- **Releases are chosen in `Manifest::releases_by_preference`**, stable
+  before pre-release unless a pre-release is installed, and "any version" is
+  met by a pre-release though semver's `*` is not (`resolver::meets`). What
+  `search` and `info` name as the version is `Session::release_to_get`, the
+  one an install would bring to this target.
+- **A kept OAS document can be wrong while the listing looks current**:
+  upstream corrects a URL or checksum at the same version and the listing
+  shows neither. A download that is gone or does not match makes the source
+  forget the document (`RegistryProvider::distrust`), so the next command
+  fetches it again.
+- **The window confirms lines, and runs only what still comes to them.**
+  `Job::Install` carries what was shown; planned again, anything else
+  installs nothing. A key acts on a package only while the details shown are
+  those of the row selected (`detail-is-of-row`).
 - **`--json` is not consent.** It says how to render an answer. Destructive
   commands need `--yes`, exactly as they do on any non-interactive stdin —
   and at a terminal too, since under `--json` the preview is silent and a

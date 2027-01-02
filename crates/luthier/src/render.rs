@@ -552,7 +552,9 @@ impl Reporter {
       return self.emit(search_path);
     }
     for (key, value) in &search_path.set {
-      println!("export {key}=\"{value}\"");
+      // Single quotes, in which a shell reads nothing: a directory named
+      // `$(…)` would otherwise run as it is evaluated.
+      println!("export {key}='{}'", value.replace('\'', r"'\''"));
     }
   }
 

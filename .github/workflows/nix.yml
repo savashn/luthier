@@ -47,6 +47,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   # On both systems the flake offers, each on a runner of its own kind, so the
   # aarch64 package is built and its suite run as a Nix user on ARM gets it.
@@ -112,5 +115,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Nor the repository's own token, which checkout leaves in .git.
+          persist-credentials: false
       - uses: cachix/install-nix-action@v32
       - run: nix eval --impure --raw --file nix/tests/eval.nix

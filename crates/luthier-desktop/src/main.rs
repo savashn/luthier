@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use worker::{Action, Answer, Job, Listing, Options, PlanSummary, Planned, Request};
+use worker::{Action, Answer, Job, Listing, Options, PlanSummary, Planned, Request, told};
 
 slint::include_modules!();
 
@@ -155,6 +155,9 @@ struct Front {
   /// The newest generation of `refresh` answered. The worker makes one of
   /// those that queue up, so counting the answers would wait for ever.
   refreshed: Arc<AtomicU64>,
+  /// The page is being read again after a job, whose outcome the status line
+  /// shows: what the page has to add would take its place.
+  after_job: Arc<AtomicBool>,
   /// Shown beside the status, so a window reading a scratch root says so.
   location: Arc<str>,
 }
@@ -256,6 +259,7 @@ fn main() -> Result<(), slint::PlatformError> {
     rows: Arc::default(),
     ticks_due: Arc::default(),
     refreshed: Arc::default(),
+    after_job: Arc::default(),
     location: match &args.root {
       Some(root) => format!("reading {}", root.display()).into(),
       None => "".into(),
@@ -701,6 +705,7 @@ fn clear_page(ui: &AppWindow, front: &Front) {
 /// Asks for what the current page lists. An empty search lists every
 /// package, so the lists can be browsed without knowing a name.
 fn request_page(ui: &AppWindow, front: &Front) {
+  front.after_job.store(false, Ordering::SeqCst);
   if let Ok(mut rows) = front.rows.lock() {
     // Only Discover is narrowed; another page lists the same whatever they
     // are set to.
@@ -883,6 +888,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       generation,
       results,
       listing,
+      mut warnings,
     } => {
       if !Generations::is_current(&front.generations.list, generation) {
         return;
@@ -891,14 +897,13 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         Ok(outdated) => {
           show_update_count(ui, outdated.movable());
           if !outdated.unavailable.is_empty() {
-            set_status(
-              ui,
-              front,
-              &format!(
-                "{} installed packages stay where they are (`luthier outdated` says why)",
-                outdated.unavailable.len()
-              ),
-            );
+            warnings.push(format!(
+              "{} installed packages stay where they are (`luthier outdated` says why)",
+              outdated.unavailable.len()
+            ));
+          }
+          if !warnings.is_empty() && !front.after_job.load(Ordering::SeqCst) {
+            set_status(ui, front, &warnings.join("; "));
           }
           set_rows(
             ui,
@@ -989,7 +994,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         Ok(info) => show_detail(ui, front, &info, dependency),
         Err(e) => {
           drop_detail(ui);
-          set_status(ui, front, &format!("No details: {e}"));
+          set_status(ui, front, &format!("No details: {}", told(&e)));
         }
       }
     }
@@ -1048,7 +1053,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         }
         Err(e) => {
           front.set_pending(None);
-          set_status(ui, front, &e.to_string());
+          set_status(ui, front, &told(&e));
         }
       }
     }
@@ -1065,7 +1070,7 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
         }
         Err(e) => {
           front.set_pending(None);
-          set_status(ui, front, &format!("Cannot upgrade Luthier: {e}"));
+          set_status(ui, front, &format!("Cannot upgrade Luthier: {}", told(&e)));
         }
       }
     }
@@ -1086,7 +1091,11 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
           ui.set_luthier_upgradable(false);
           set_status(ui, front, &said);
         }
-        Err(e) => set_status(ui, front, &format!("Upgrading Luthier failed: {e}")),
+        Err(e) => set_status(
+          ui,
+          front,
+          &format!("Upgrading Luthier failed: {}", told(&e)),
+        ),
       }
     }
     Answer::Image { generation, path } => {
@@ -1113,9 +1122,10 @@ fn apply(ui: &AppWindow, answer: Answer, front: &Front) {
       job_finished(ui);
       match result {
         Ok(said) => set_status(ui, front, &said),
-        Err(e) => set_status(ui, front, &format!("Failed: {e}")),
+        Err(e) => set_status(ui, front, &format!("Failed: {}", told(&e))),
       }
       request_page(ui, front);
+      front.after_job.store(true, Ordering::SeqCst);
       request_detail(ui, front);
       front.send(Request::CountUpdates);
     }
@@ -1487,6 +1497,11 @@ mod tests {
       .collect();
     ui.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
     ui.invoke_rows_replaced();
+    // Those of the first, which is the one selected.
+    ui.set_detail(Detail {
+      id: "package-0".into(),
+      ..Default::default()
+    });
     ui.set_has_detail(true);
   }
 
@@ -2092,6 +2107,7 @@ mod tests {
       rows: Arc::default(),
       ticks_due: Arc::default(),
       refreshed: Arc::default(),
+      after_job: Arc::default(),
       location: "".into(),
     }
   }
@@ -2504,6 +2520,7 @@ mod tests {
             id: "kick".into(),
             formats: None,
             force: true,
+            shown: Vec::new(),
           },
         }),
       },
@@ -2584,6 +2601,7 @@ mod tests {
             id: "lib".into(),
             formats: None,
             force: false,
+            shown: Vec::new(),
           },
         }),
       },
@@ -2897,6 +2915,7 @@ mod tests {
           unavailable: Vec::new(),
         }),
         listing: Listing::new(),
+        warnings: Vec::new(),
       },
       &front,
     );
@@ -3149,6 +3168,7 @@ mod tests {
             id: "kick".into(),
             formats: None,
             force: false,
+            shown: Vec::new(),
           },
         }),
       },
@@ -3370,6 +3390,7 @@ mod tests {
           source: std::io::Error::other("no"),
         }),
         listing: Listing::new(),
+        warnings: Vec::new(),
       },
       &front,
     );
@@ -3817,6 +3838,69 @@ mod tests {
     send(&ui, "j");
     send(&ui, "o");
     assert!(opened.borrow().is_empty());
+  }
+
+  #[test]
+  fn nothing_acts_on_the_package_of_the_row_just_left() {
+    let ui = window(960);
+    rows(&ui, 3);
+    let asked = counter();
+    let count = |asked: &Rc<Cell<u32>>| {
+      let asked = asked.clone();
+      move || asked.set(asked.get() + 1)
+    };
+    ui.on_install_requested(count(&asked));
+    ui.on_remove_requested(count(&asked));
+    ui.set_has_detail(true);
+    ui.set_detail_installed(true);
+    ui.set_detail(detail(&PackageInfo {
+      id: "package-0".into(),
+      ..info_tagged(&[])
+    }));
+    send(&ui, Key::DownArrow);
+    ui.set_current(1);
+    send(&ui, "i");
+    send(&ui, "x");
+    send(&ui, Key::Delete);
+    assert_eq!(asked.get(), 0);
+
+    ui.set_current(0);
+    send(&ui, "i");
+    send(&ui, "x");
+    assert_eq!(asked.get(), 2);
+  }
+
+  #[test]
+  fn what_a_job_came_to_is_not_replaced_by_the_page_read_after_it() {
+    let ui = window(960);
+    let front = front();
+    ui.set_page(Page::Updates);
+    let read_again = |front: &Front| {
+      let generation = Generations::next(&front.generations.list);
+      apply(
+        &ui,
+        Answer::Outdated {
+          generation,
+          results: Ok(luthier_core::api::Outdated::default()),
+          listing: Listing::new(),
+          warnings: vec!["no network".into()],
+        },
+        front,
+      );
+    };
+    apply(
+      &ui,
+      Answer::Done {
+        result: Ok("Installed Kick".into()),
+      },
+      &front,
+    );
+    read_again(&front);
+    assert_eq!(ui.get_status(), "Installed Kick");
+
+    request_page(&ui, &front);
+    read_again(&front);
+    assert_eq!(ui.get_status(), "no network");
   }
 
   #[test]

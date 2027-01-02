@@ -7,6 +7,8 @@
 # display libraries at run time (winit, softbuffer, fontconfig), which no
 # packager can see in the binary; they are listed here by hand. Wayland or
 # X11 is enough, so X11's are only recommended.
+# In the .rpm by what the libraries provide rather than by package: Fedora and
+# openSUSE name the packages differently.
 name: luthier-desktop
 arch: ${NFPM_ARCH}
 platform: linux
@@ -38,15 +40,15 @@ overrides:
   rpm:
     depends:
       - luthier = ${VERSION}
-      - fontconfig
-      - libxkbcommon
-      - libwayland-client
+      - libfontconfig.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
     recommends:
-      - libX11
-      - libXcursor
-      - libXi
-      - libXrandr
-      - libxkbcommon-x11
+      - libX11.so.6()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libXrandr.so.2()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
 
 contents:
   - src: stage-desktop/luthier-desktop

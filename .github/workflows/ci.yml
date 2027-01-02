@@ -19,6 +19,9 @@ env:
   # makes every test binary slower to link and the cache larger.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+permissions:
+  contents: read
+
 # Every rust-cache below saves on main only. A pull request's cache can be
 # restored by that pull request alone, and saving one evicts main's, which
 # every pull request restores from.

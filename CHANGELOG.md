@@ -15,6 +15,60 @@ about.
 
 ## [Unreleased]
 
+What a review of the whole code found.
+
+### Security
+
+- `luthier location search-path` quotes what it prints, so a directory whose
+  name holds shell code is exported, not run, by `eval`.
+- Control characters are taken out of the names and descriptions in the Open
+  Audio Stack index, which a terminal would have obeyed.
+- The names and metadata in a tar archive are bounded before they are read
+  into memory, and a 7z archive is read no further once an entry is refused.
+
+### Changed
+
+- A pre-release is chosen only where a package has no stable release, or by
+  someone who already has one. `search` and `info` show the version an
+  install would bring here, not one built for other machines only.
+- Whether requirements fit together no longer depends on the packages'
+  names, and an install moves nothing past what another installed package
+  needs.
+- `outdated` lists every move `upgrade` makes, and a step back to an older
+  version is called a downgrade.
+- `import` sets and lifts the pins its file says, also where there is
+  nothing to install, and its plan shows them.
+- The desktop app asks again rather than install something other than what
+  it showed, and says what to do about a failure where it is known.
+
+### Fixed
+
+- A crash or a full disk between placing a package's files and recording
+  them no longer loses the version that was there, and recovering twice
+  deletes nothing it should not.
+- A package pinned at a version no longer published, or needing software
+  that is not installed, no longer stops every other package's upgrade.
+- `verify` and the check for local changes see replaced links and files that
+  cannot be read.
+- A download that was already whole is accepted instead of failing to
+  resume, and an artifact upstream replaced with a corrected checksum
+  installs on the next try.
+- A release with one archive per format installs the one holding the formats
+  asked for.
+- An entry of the package index that does not read no longer costs the whole
+  index, and two packages no longer come to one ID.
+- `install.sh` works where `/tmp` is mounted `noexec`, `upgrade --self` takes
+  zypper's informational answers for success, and the desktop app's `.rpm`
+  asks for libraries rather than Fedora's package names.
+- In the desktop app, a key pressed while another package's details are
+  still arriving no longer acts on the one before, and the outcome of an
+  upgrade stays on the status line.
+- The Home Manager module's `LV2_PATH` keeps the Fedora, openSUSE and Debian
+  directories.
+- `luthier-registry validate` reports unknown fields in a licence, a target
+  and a checksum, and `check-updates` takes the highest tag rather than the
+  first and names what it could not check.
+
 ## [0.11.0] — 2027-01-02
 
 ### Added
