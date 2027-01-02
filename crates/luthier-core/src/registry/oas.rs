@@ -338,14 +338,27 @@ fn read_document_at(path: &Path) -> Option<OasPackage> {
   serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// The packages of an index document, keyed by slug.
+/// The packages of an index document, keyed by slug. One that does not read
+/// costs itself and no other.
 fn parse_listing(name: &str, json: &[u8]) -> Result<BTreeMap<String, OasPackage>> {
-  serde_json::from_slice(json).map_err(|e| {
+  let entries: BTreeMap<String, serde_json::Value> = serde_json::from_slice(json).map_err(|e| {
     Error::Registry(RegistryError::Malformed {
       registry: name.to_owned(),
       reason: e.to_string(),
     })
-  })
+  })?;
+  Ok(
+    entries
+      .into_iter()
+      .filter_map(|(key, value)| match serde_json::from_value(value) {
+        Ok(package) => Some((key, package)),
+        Err(error) => {
+          tracing::debug!(registry = name, %error, "skipped {key:?}, which does not read");
+          None
+        }
+      })
+      .collect(),
+  )
 }
 
 /// Whether `document`, a package's own document, describes what `listed`,
@@ -373,25 +386,49 @@ fn is_current(listed: &OasPackage, document: &OasPackage) -> bool {
 /// same one, since dropping either would be a worse answer. One place, so
 /// the index and [`OasRegistry::complete`] cannot disagree on what an ID
 /// names. A slug that makes no usable ID has none and is not listed.
+///
+/// Only a package that is listed claims a name: one with nothing for this
+/// build would rename another for nothing. Each ID is given once, a plain
+/// name before a qualified one and then by slug: two slugs can still come to
+/// the same ID (`a/b-c` and `a-b/c`), and the one that does not get it is
+/// left out rather than silently taking the other's place.
 fn listed_ids(raw: &BTreeMap<String, OasPackage>) -> BTreeMap<&str, (PackageId, bool)> {
-  let mut claimed: BTreeMap<PackageId, usize> = BTreeMap::new();
+  let mut claims: BTreeMap<PackageId, Vec<&OasPackage>> = BTreeMap::new();
   for entry in raw.values() {
     if let Ok(id) = translate::id_from_slug(&entry.slug) {
-      *claimed.entry(id).or_default() += 1;
+      claims.entry(id).or_default().push(entry);
     }
   }
-  raw
-    .values()
-    .filter_map(|entry| {
-      let id = translate::id_from_slug(&entry.slug).ok()?;
-      let listed = if claimed[&id] > 1 {
-        (translate::qualified_id(&entry.slug).ok()?, true)
-      } else {
-        (id, false)
-      };
-      Some((entry.slug.as_str(), listed))
-    })
-    .collect()
+  let mut ids: BTreeMap<&str, (PackageId, bool)> = BTreeMap::new();
+  let mut taken: BTreeSet<PackageId> = BTreeSet::new();
+  let mut contested: Vec<&OasPackage> = Vec::new();
+  for (id, mut claimants) in claims {
+    if claimants.len() > 1 {
+      claimants.retain(|entry| translate::package(entry).is_ok());
+    }
+    match claimants.as_slice() {
+      [only] => {
+        taken.insert(id.clone());
+        ids.insert(only.slug.as_str(), (id, false));
+      }
+      _ => contested.extend(claimants),
+    }
+  }
+  contested.sort_by(|a, b| a.slug.cmp(&b.slug));
+  for entry in contested {
+    let Ok(id) = translate::qualified_id(&entry.slug) else {
+      continue;
+    };
+    if taken.insert(id.clone()) {
+      ids.insert(entry.slug.as_str(), (id, true));
+    } else {
+      tracing::warn!(
+        "{} is not listed: {id} already names another package",
+        entry.slug
+      );
+    }
+  }
+  ids
 }
 
 /// [`index_from_json`] over a parsed listing, reading a package the listing
@@ -516,6 +553,16 @@ impl RegistryProvider for OasRegistry {
     ))
   }
 
+  fn distrust(&self, entry: &IndexEntry) {
+    if let Some(path) = entry
+      .path
+      .to_str()
+      .and_then(|slug| self.document_path(slug))
+    {
+      let _ = std::fs::remove_file(path);
+    }
+  }
+
   async fn complete(&self, wanted: &BTreeSet<PackageId>, impatient: bool) -> Completion {
     let mut completion = Completion::default();
     if wanted.is_empty() {
@@ -565,9 +612,10 @@ impl RegistryProvider for OasRegistry {
         Ok(()) => completion.fetched.push(id),
         Err(error) => {
           let reason = error.to_string();
-          // A fetch no one asked for gives up at the first failure that
-          // says nothing about the package: with the network gone, every
-          // other one would wait out its own timeout to say the same.
+          // Gives up at the first failure that says nothing about the
+          // package: with the network gone, every other one would wait out
+          // its own timeouts, and retries where someone asked for it, to
+          // say the same.
           let transport = matches!(
             error,
             Error::Download(
@@ -576,7 +624,7 @@ impl RegistryProvider for OasRegistry {
             )
           );
           completion.failures.push((id, reason.clone()));
-          if impatient && transport {
+          if transport {
             completion
               .failures
               .extend(due.by_ref().map(|(id, _)| (id, reason.clone())));
@@ -629,6 +677,46 @@ mod tests {
         .values()
         .all(|e| e.notes.iter().any(|n| n.contains("another organisation"))),
       "the rename should be explained"
+    );
+  }
+
+  #[test]
+  fn an_entry_that_does_not_read_costs_only_itself() {
+    let mut value: serde_json::Value = serde_json::from_str(TWO_ORGS).unwrap();
+    value["distrho/mverb"]["versions"]["1.0.0"]["tags"] = serde_json::json!("reverb");
+    let index = index_from_json("oas", value.to_string().as_bytes()).unwrap();
+    // And with nothing else publishing the name, the other keeps it.
+    let ids: Vec<&str> = index.packages.keys().map(|id| id.as_str()).collect();
+    assert_eq!(ids, ["mverb"]);
+  }
+
+  #[test]
+  fn a_package_with_nothing_for_this_build_contests_no_name() {
+    let half = TWO_ORGS.replacen(r#""type": "archive""#, r#""type": "installer""#, 1);
+    let index = index_from_json("oas", half.as_bytes()).unwrap();
+    let ids: Vec<&str> = index.packages.keys().map(|id| id.as_str()).collect();
+    assert_eq!(ids, ["mverb"]);
+  }
+
+  #[test]
+  fn an_id_two_slugs_come_to_is_given_once() {
+    let mut value: serde_json::Value = serde_json::from_str(TWO_ORGS).unwrap();
+    let mut third = value["figbug/mverb"].clone();
+    third["slug"] = "someone/distrho-mverb".into();
+    value["someone/distrho-mverb"] = third;
+    let index = index_from_json("oas", value.to_string().as_bytes()).unwrap();
+    let named: Vec<(&str, &str)> = index
+      .packages
+      .iter()
+      .map(|(id, entry)| (id.as_str(), entry.path.to_str().unwrap()))
+      .collect();
+    // The plain name is not taken from its package by a qualified one.
+    assert_eq!(
+      named,
+      [
+        ("distrho-mverb", "someone/distrho-mverb"),
+        ("figbug-mverb", "figbug/mverb")
+      ]
     );
   }
 
@@ -1223,7 +1311,7 @@ mod tests {
     for id in &wanted {
       let entry = &after.packages[id];
       assert_eq!(entry.summary, None, "{id}");
-      let newest = crate::resolver::newest_installable(&entry.manifest, &linux)
+      let newest = crate::resolver::newest_installable(&entry.manifest, &linux, None)
         .unwrap_or_else(|| panic!("{id} has nothing for {linux}"));
       eprintln!(
         "{id}: {} releases, newest installable {}, {:?}",

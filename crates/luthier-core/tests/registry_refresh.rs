@@ -563,3 +563,55 @@ async fn preparing_after_the_index_was_read_is_refused_rather_than_ignored() {
   let named = ["wstd-eq".to_owned()];
   assert!(session.prepare(Prepare::Install(&named)).await.is_err());
 }
+
+#[tokio::test]
+async fn what_a_named_package_needs_is_fetched_with_it() {
+  // A package of another source needs one this source only lists: without
+  // its document the install fails for want of something to download.
+  use luthier_core::api::Prepare;
+  let (_site, url) = oas_site_in_summary();
+  let client = Client::new();
+  listed(&client, &url).await;
+  let local = tempfile::tempdir().unwrap();
+  std::fs::create_dir_all(local.path().join("packs")).unwrap();
+  std::fs::write(
+    local.path().join("packs/bundle.toml"),
+    "schema = 1\nid = \"bundle\"\nname = \"Bundle\"\nkind = \"pack\"\ncategory = \"pack\"\n\
+     license = { kind = \"open-source\", spdx = \"CC0-1.0\" }\ndescription = \"One.\"\n\n\
+     [[releases]]\nversion = \"1.0.0\"\ndependencies = [\"wstd-eq\"]\n",
+  )
+  .unwrap();
+
+  let mut config = luthier_core::config::from_path(local.path());
+  config.registries.extend(oas(&url));
+  let named = ["bundle".to_owned()];
+  let session = reading(&client, config.registries, false);
+  let warnings = session.prepare(Prepare::Install(&named)).await.unwrap();
+  assert!(warnings.is_empty(), "{warnings:?}");
+  assert!(kept(&client, "wasted-audio-wstd-eq"));
+  assert!(!kept(&client, "distrho-mverb"));
+}
+
+#[tokio::test]
+async fn a_document_that_led_to_the_wrong_bytes_is_fetched_again() {
+  // Upstream corrected a checksum at the same version: the listing does not
+  // show it, so the document kept here would fail every install.
+  use luthier_core::api::Prepare;
+  let (_site, url) = oas_site_in_summary();
+  let client = Client::new();
+  listed(&client, &url).await;
+  let session = reading(&client, oas(&url), false);
+  session.prepare(Prepare::Info("wstd-eq")).await.unwrap();
+  let index = session.index().unwrap();
+  let entry = &index.packages[&luthier_manifest::PackageId::new("wstd-eq").unwrap()];
+
+  let config = luthier_core::config::Config {
+    registries: oas(&url),
+    locations: Default::default(),
+    formats: None,
+  };
+  for provider in config.providers(&client.layout, false) {
+    provider.distrust(entry);
+  }
+  assert!(!kept(&client, "wasted-audio-wstd-eq"));
+}

@@ -115,6 +115,20 @@ pub fn version_from_tag(tag: &str) -> Option<Version> {
   Version::parse(&padded).ok()
 }
 
+/// The tag naming the highest version, a pre-release only where nothing else
+/// is. GitHub lists tags by name, so the first is the newest only by luck:
+/// `v1.9` comes before `v1.10`, and `nightly` can come before both. Where no
+/// tag reads as a version, the first, to be reported as unreadable.
+fn newest_tag(names: &[String]) -> Option<&str> {
+  names
+    .iter()
+    .filter_map(|name| Some((version_from_tag(name)?, name)))
+    .max_by(|(a, _), (b, _)| (a.pre.is_empty(), a).cmp(&(b.pre.is_empty(), b)))
+    .map(|(_, name)| name)
+    .or(names.first())
+    .map(String::as_str)
+}
+
 /// The newest version a manifest records, and the artifact it points at.
 pub fn newest_release(manifest: &Manifest) -> Option<(Version, &Url)> {
   let release = manifest
@@ -220,16 +234,16 @@ impl GitHub {
       return Ok(Some(tag.to_owned()));
     }
 
-    let tags = self.get_json(&format!("repos/{owner}/{repo}/tags")).await?;
-    Ok(
-      tags
-        .and_then(|v| v.as_array().and_then(|a| a.first().cloned()))
-        .and_then(|t| {
-          t.get("name")
-            .and_then(|n| n.as_str())
-            .map(ToOwned::to_owned)
-        }),
-    )
+    let tags = self
+      .get_json(&format!("repos/{owner}/{repo}/tags?per_page=100"))
+      .await?;
+    let names: Vec<String> = tags
+      .iter()
+      .filter_map(|v| v.as_array())
+      .flatten()
+      .filter_map(|t| t.get("name")?.as_str().map(ToOwned::to_owned))
+      .collect();
+    Ok(newest_tag(&names).map(ToOwned::to_owned))
   }
 
   /// `Ok(None)` for 404, which means "no such thing" rather than a failure.
@@ -343,6 +357,16 @@ mod tests {
 
   fn url(s: &str) -> Url {
     Url::parse(s).unwrap()
+  }
+
+  #[test]
+  fn the_newest_tag_is_the_highest_version_not_the_first_listed() {
+    let tags = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let listed = tags(&["nightly", "v1.9", "v1.10", "v2.0.0-rc1"]);
+    assert_eq!(newest_tag(&listed), Some("v1.10"));
+    assert_eq!(newest_tag(&tags(&["v2.0.0-rc1"])), Some("v2.0.0-rc1"));
+    assert_eq!(newest_tag(&tags(&["nightly"])), Some("nightly"));
+    assert_eq!(newest_tag(&[]), None);
   }
 
   #[test]

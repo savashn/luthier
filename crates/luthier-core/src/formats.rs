@@ -175,6 +175,30 @@ impl FormatSelection {
     wanted != has && Some(wanted) != recorded
   }
 
+  /// The formats that decide which of a release's archives to take: chosen
+  /// now, else chosen before, else preferred.
+  pub fn wanted<'a>(
+    &'a self,
+    id: &PackageId,
+    root: bool,
+    installed: Option<&InstalledPackage>,
+  ) -> Option<std::borrow::Cow<'a, BTreeSet<Format>>> {
+    use std::borrow::Cow;
+    let preference = self.preference.as_ref().map(Cow::Borrowed);
+    match self
+      .per_package
+      .get(id)
+      .or(if root { self.chosen.as_ref() } else { None })
+    {
+      Some(explicit) if explicit.is_empty() => preference,
+      Some(explicit) => Some(Cow::Borrowed(explicit)),
+      None => installed
+        .and_then(|package| package.chosen_formats.as_ref())
+        .map(|chosen| Cow::Owned(chosen.iter().cloned().collect()))
+        .or(preference),
+    }
+  }
+
   /// What a package nobody chose for installs: the preference, where it
   /// offers any of it, else everything.
   fn unchosen(

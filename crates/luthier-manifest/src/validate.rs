@@ -264,6 +264,7 @@ fn check_release_set(m: &Manifest, r: &mut Report) {
 }
 
 fn check_kind_shape(m: &Manifest, r: &mut Report) {
+  check_detect(&m.detect, "detect", r);
   match m.kind {
     PackageKind::External => {
       // An external package is a promise that we will never download it,
@@ -380,18 +381,22 @@ pub fn validate_engines(file: &EnginesFile) -> Report {
         );
       }
     }
-    for (j, rule) in entry.detect.iter().enumerate() {
-      // Detection looks in a plugin directory, and only a format with an
-      // extension has one to look in.
-      if rule.format.extension().is_none() {
-        r.error(
-          format!("{base}.detect[{j}].format"),
-          format!("{} has no plugin directory to look in", rule.format),
-        );
-      }
-    }
+    check_detect(&entry.detect, &format!("{base}.detect"), &mut r);
   }
   r
+}
+
+/// Detection looks in a plugin directory, and only a format with an
+/// extension has one to look in.
+fn check_detect(rules: &[crate::DetectRule], path: &str, r: &mut Report) {
+  for (i, rule) in rules.iter().enumerate() {
+    if rule.format.extension().is_none() {
+      r.error(
+        format!("{path}[{i}].format"),
+        format!("{} has no plugin directory to look in", rule.format),
+      );
+    }
+  }
 }
 
 fn check_dependencies(
@@ -921,6 +926,15 @@ description = "SFZ playback engine."
       errors
         .iter()
         .any(|e| e.contains("needs at least one detect rule")),
+      "{errors:?}"
+    );
+
+    // A library root holds no plugin to find the package by.
+    let errors = errors_for(&format!(
+      "{text}\n[[detect]]\nformat = \"library\"\nname = \"sfizz\"\n"
+    ));
+    assert!(
+      errors.iter().any(|e| e.contains("no plugin directory")),
       "{errors:?}"
     );
 

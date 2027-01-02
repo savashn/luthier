@@ -63,6 +63,54 @@ impl Parsed {
   }
 }
 
+/// The unknown fields of the tables whose types keep none: a mistyped
+/// `spdx` there would otherwise be dropped without a word.
+fn collect_closed(text: &str, out: &mut Vec<String>) {
+  fn of(table: Option<&toml::Value>, known: &[&str], path: &str, out: &mut Vec<String>) {
+    let keys = table.and_then(toml::Value::as_table).into_iter().flatten();
+    out.extend(
+      keys
+        .filter(|(key, _)| !known.contains(&key.as_str()))
+        .map(|(key, _)| format!("{path}.{key}")),
+    );
+  }
+  let Ok(document) = text.parse::<toml::Table>() else {
+    return;
+  };
+  let list = |table: &toml::Table, key: &str| -> Vec<toml::Table> {
+    table
+      .get(key)
+      .and_then(toml::Value::as_array)
+      .into_iter()
+      .flatten()
+      .filter_map(|value| value.as_table().cloned())
+      .collect()
+  };
+  of(
+    document.get("license"),
+    &["kind", "spdx", "name", "url"],
+    "license",
+    out,
+  );
+  for (i, release) in list(&document, "releases").iter().enumerate() {
+    for (j, artifact) in list(release, "artifacts").iter().enumerate() {
+      let path = format!("releases[{i}].artifacts[{j}]");
+      of(
+        artifact.get("target"),
+        &["os", "arch"],
+        &format!("{path}.target"),
+        out,
+      );
+      of(
+        artifact.get("checksum"),
+        &["sha256"],
+        &format!("{path}.checksum"),
+        out,
+      );
+    }
+  }
+}
+
 /// Parses a manifest from TOML.
 ///
 /// `source_name` appears in error messages and should be the file path when
@@ -76,6 +124,7 @@ pub fn from_toml(text: &str, source_name: &str, mode: ParseMode) -> Result<Parse
 
   let mut unknown_fields = Vec::new();
   manifest.collect_unknown("", &mut unknown_fields);
+  collect_closed(text, &mut unknown_fields);
   unknown_fields.sort();
 
   if mode == ParseMode::Strict && !unknown_fields.is_empty() {
@@ -172,6 +221,24 @@ install = [{ format = "vst3", source = "Dexed.vst3", kind = "bundle" }]
       parsed.unknown_fields,
       vec!["releases[0].artifacts[0].mirror"]
     );
+  }
+
+  #[test]
+  fn a_typo_in_a_licence_target_or_checksum_is_reported_too() {
+    let text = MINIMAL
+      .replace("spdx =", "sdpx = \"x\"\nspdx =")
+      .replace("arch = \"x86_64\"", "arch = \"x86_64\", libc = \"musl\"")
+      .replace("checksum = {", "checksum = { sha512 = \"x\",");
+    let parsed = from_toml(&text, "dexed.toml", ParseMode::Lenient).unwrap();
+    assert_eq!(
+      parsed.unknown_fields,
+      vec![
+        "license.sdpx",
+        "releases[0].artifacts[0].checksum.sha512",
+        "releases[0].artifacts[0].target.libc",
+      ]
+    );
+    assert!(from_toml(&text, "dexed.toml", ParseMode::Strict).is_err());
   }
 
   #[test]

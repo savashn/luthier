@@ -657,7 +657,9 @@ impl Session {
             category: manifest.category.to_string(),
             tags: manifest.tags.clone(),
             description: manifest.description.clone(),
-            version: manifest.latest_release().map(|r| r.version.to_string()),
+            version: self
+              .release_to_get(manifest, state.get(&manifest.id))
+              .map(|r| r.version.to_string()),
             installed: state.get(&manifest.id).map(|p| p.version.to_string()),
             formats: hit
               .entry
@@ -670,6 +672,19 @@ impl Session {
         .filter(|result| filter.keeps(result))
         .collect(),
     )
+  }
+
+  /// The release an install would bring here, which is the one to show: a
+  /// newer one built for other machines only would be promised and then not
+  /// installed. The latest of any, for a package with nothing to install
+  /// here or listed without what would say so.
+  fn release_to_get<'m>(
+    &self,
+    manifest: &'m luthier_manifest::Manifest,
+    installed: Option<&InstalledPackage>,
+  ) -> Option<&'m luthier_manifest::Release> {
+    resolver::newest_installable(manifest, &self.target, installed.map(|p| &p.version))
+      .or_else(|| manifest.latest_release())
   }
 
   // ----------------------------------------------------------------- info --
@@ -705,7 +720,9 @@ impl Session {
       repository: manifest.repository.as_ref().map(ToString::to_string),
       documentation: manifest.documentation.as_ref().map(ToString::to_string),
       authors: manifest.authors.clone(),
-      latest_version: manifest.latest_release().map(|r| r.version.to_string()),
+      latest_version: self
+        .release_to_get(manifest, installed)
+        .map(|r| r.version.to_string()),
       available_versions: manifest
         .releases_newest_first()
         .iter()
@@ -738,8 +755,8 @@ impl Session {
       detected_at: scan::locate_external(&self.layout, &|| self.walked(), manifest)
         .map(|p| p.display().to_string()),
       pinned: installed.and_then(|p| p.pin.as_ref().map(ToString::to_string)),
-      dependencies: manifest
-        .latest_release()
+      dependencies: self
+        .release_to_get(manifest, installed)
         .map(|r| r.dependencies.iter().map(|d| d.id.to_string()).collect())
         .unwrap_or_default(),
       content: manifest
@@ -762,8 +779,8 @@ impl Session {
       // Read from the release a user would actually get, and left unanswered
       // for a package with no artifact for this target at all — `external`
       // and `pack` install nothing, so there is nothing to have reviewed.
-      rules_reviewed: manifest
-        .latest_release()
+      rules_reviewed: self
+        .release_to_get(manifest, installed)
         .and_then(|release| release.artifacts_for(&self.target).next())
         .map(|artifact| !artifact.derive_install),
       provisioning_hint: manifest.provisioning_hint.clone(),
@@ -1752,7 +1769,27 @@ impl Session {
         artifact.size,
         progress,
       )
-      .await?;
+      .await
+      .inspect_err(|error| {
+        use crate::error::DownloadError;
+        if matches!(
+          error,
+          Error::Download(
+            DownloadError::ChecksumMismatch { .. }
+              | DownloadError::SizeMismatch { .. }
+              | DownloadError::HttpStatus {
+                status: 404 | 410,
+                ..
+              }
+          )
+        ) {
+          for provider in self.config.providers(&self.layout, self.offline) {
+            if provider.name() == package.entry.registry {
+              provider.distrust(package.entry);
+            }
+          }
+        }
+      })?;
 
     // One transaction per package: a failure part-way through a batch
     // leaves earlier packages properly installed and recorded, and this
@@ -2463,7 +2500,7 @@ impl Session {
     }
     // The resolver's own choice, so this never names a release it would
     // pass over.
-    resolver::newest_installable(&entry.manifest, &self.target)
+    resolver::newest_installable(&entry.manifest, &self.target, Some(&package.version))
       .map(|release| release.version.clone())
       .filter(|version| version > &package.version)
   }

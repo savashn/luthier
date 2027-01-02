@@ -5287,3 +5287,22 @@ fn a_location_is_not_reset_into_one_that_now_holds_something_else() {
     String::from_utf8_lossy(&output.stderr)
   );
 }
+
+#[test]
+fn a_release_with_an_archive_for_each_format_installs_the_one_asked_for() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Testsynth");
+  fixture.add_plugin_derived_claiming("testsynth", "1.0.0", &artifact, &["clap"]);
+  let path = fixture.registry().join("plugins/testsynth.toml");
+  let text = std::fs::read_to_string(&path).unwrap();
+  let second = text[text.find("\n[[releases.artifacts]]").unwrap()..]
+    .replace("provides = [\"clap\"]", "provides = [\"vst3\"]");
+  std::fs::write(&path, format!("{text}{second}")).unwrap();
+
+  run_ok(
+    fixture
+      .luthier()
+      .args(["install", "testsynth", "--format", "vst3"]),
+  );
+  assert_eq!(installed_formats(&fixture), (false, true));
+}

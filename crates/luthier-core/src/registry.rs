@@ -467,6 +467,12 @@ pub trait RegistryProvider: Send + Sync {
   /// Parses the local snapshot. Does not touch the network.
   fn load_index(&self) -> Result<RegistryIndex>;
 
+  /// Forgets what was fetched to describe `entry` by itself: what it says to
+  /// download is gone, or not what it says. Upstream may have corrected it
+  /// at the same version, which the listing does not show, so the next
+  /// command that needs the package asks again.
+  fn distrust(&self, _entry: &IndexEntry) {}
+
   /// Fetches the full description of every package in `wanted` that the
   /// snapshot lists only in summary ([`IndexEntry::summary`]), so the next
   /// [`RegistryProvider::load_index`] describes them in full. IDs it does

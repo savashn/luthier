@@ -119,9 +119,32 @@ impl RegistryProvider for HttpSnapshotRegistry {
     let packages = index.len();
 
     fsutil::ensure_dir(self.snapshot_dir.parent().unwrap_or(&self.snapshot_dir))?;
-    fsutil::remove_any(&self.snapshot_dir)?;
-    // The scratch directory is in the cache, which may be on another disk.
-    fsutil::move_tree(&extracted_root, &self.snapshot_dir)?;
+    // The scratch directory is in the cache, which may be on another disk,
+    // so the copy is made beside the snapshot and then only renamed into its
+    // place: what was there goes once the new one is.
+    let beside = |suffix: &str| {
+      let mut name = self.snapshot_dir.as_os_str().to_owned();
+      name.push(suffix);
+      PathBuf::from(name)
+    };
+    let (incoming, previous) = (beside(".new"), beside(".old"));
+    fsutil::remove_any(&incoming)?;
+    fsutil::remove_any(&previous)?;
+    fsutil::move_tree(&extracted_root, &incoming)?;
+    let rename = |from: &Path, to: &Path| {
+      std::fs::rename(from, to).map_err(|e| Error::io("move the registry snapshot to", to, e))
+    };
+    let replacing = self.snapshot_dir.exists();
+    if replacing {
+      rename(&self.snapshot_dir, &previous)?;
+    }
+    if let Err(error) = rename(&incoming, &self.snapshot_dir) {
+      if replacing {
+        let _ = std::fs::rename(&previous, &self.snapshot_dir);
+      }
+      return Err(error);
+    }
+    fsutil::remove_any(&previous)?;
     fsutil::remove_any(&scratch)?;
     provenance::record(
       &registries_dir,

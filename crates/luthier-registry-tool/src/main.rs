@@ -693,7 +693,16 @@ async fn cmd_check_updates(
 
   let shown: Vec<&Checked> = results
     .iter()
-    .filter(|r| show_all || r.status.is_actionable())
+    .filter(|r| {
+      show_all
+        || r.status.is_actionable()
+        // Not behind as far as anyone knows, which is not the same as
+        // current.
+        || matches!(
+          r.status,
+          Status::Failed { .. } | Status::UnreadableTag { .. }
+        )
+    })
     .collect();
 
   if shown.is_empty() {

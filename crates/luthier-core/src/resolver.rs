@@ -8,7 +8,7 @@
 use crate::error::{Error, ResolveError, Result};
 use crate::registry::{IndexEntry, RegistryIndex};
 use crate::state::{InstallReason, State};
-use luthier_manifest::{Artifact, Manifest, PackageId, PackageKind, Release, Target};
+use luthier_manifest::{Artifact, Format, Manifest, PackageId, PackageKind, Release, Target};
 use semver::{Version, VersionReq};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -231,7 +231,7 @@ pub fn frozen<S: PackageSource>(
       Some(_) if unread => Frozen::Unread,
       // A pack has no artifacts to be built for anything.
       Some(manifest) if manifest.kind == PackageKind::Pack => continue,
-      Some(manifest) if newest_installable(manifest, target).is_none() => {
+      Some(manifest) if newest_installable(manifest, target, None).is_none() => {
         Frozen::NoReleaseForTarget
       }
       // A version the command asks for outranks the pin.
@@ -312,9 +312,9 @@ pub fn listed_dependencies(
       continue;
     }
     let release = if entry.manifest.kind == PackageKind::Pack {
-      entry.manifest.releases_newest_first().into_iter().next()
+      entry.manifest.latest_release()
     } else {
-      newest_installable(&entry.manifest, target)
+      newest_installable(&entry.manifest, target, None)
     };
     for dependency in release.iter().flat_map(|release| &release.dependencies) {
       if seen.insert(&dependency.id) {
@@ -336,9 +336,15 @@ fn publishes(manifest: &Manifest, version: &Version, target: &Target) -> bool {
 /// The newest release of `manifest` with something this build installs
 /// for `target`: what an unconstrained resolution picks. Yanked releases
 /// are never picked, so they do not count.
-pub fn newest_installable<'a>(manifest: &'a Manifest, target: &Target) -> Option<&'a Release> {
+///
+/// A pre-release only where there is no stable one, or one is `installed`.
+pub fn newest_installable<'a>(
+  manifest: &'a Manifest,
+  target: &Target,
+  installed: Option<&Version>,
+) -> Option<&'a Release> {
   manifest
-    .releases_newest_first()
+    .releases_by_preference(installed)
     .into_iter()
     .find(|release| select_artifact(release, target).is_some())
 }
@@ -494,8 +500,8 @@ fn breaks_installed<S: PackageSource>(
     };
     for dependency in &release.dependencies {
       if let (Some(req), Some((from, to))) = (&dependency.version, moved.get(&dependency.id))
-        && req.matches(from)
-        && !req.matches(to)
+        && meets(req, from)
+        && !meets(req, to)
       {
         broken
           .entry(&dependency.id)
@@ -550,12 +556,13 @@ fn let_go_of_requirers<S: PackageSource>(
       request.required_versions.get(id),
       pin.as_ref(),
       None,
+      request.state.get(id).map(|p| &p.version),
     )
     .ok()
   });
   let in_the_way: Vec<&PackageId> = kept
     .iter()
-    .filter(|(_, req)| settled.as_ref().is_none_or(|version| !req.matches(version)))
+    .filter(|(_, req)| settled.as_ref().is_none_or(|version| !meets(req, version)))
     .map(|(requirer, _)| requirer)
     .collect();
   if in_the_way.is_empty() {
@@ -603,7 +610,7 @@ fn walk<'a, S: PackageSource>(
     let mut held_at = None;
     if let (Some(installed), Some(why)) = (request.state.get(&id), frozen.get(&id)) {
       for (requirer, req) in &constraints {
-        if !req.matches(&installed.version) {
+        if !meets(req, &installed.version) {
           return Err(kept_conflict(
             &id,
             &installed.version,
@@ -719,6 +726,7 @@ fn walk<'a, S: PackageSource>(
           required,
           pin.as_ref(),
           installed,
+          request.state.get(&id).map(|p| &p.version),
         ) {
           Ok(version) => version,
           // A requirer kept where it is may be what leaves nothing to
@@ -776,7 +784,7 @@ fn walk<'a, S: PackageSource>(
         .get(&dependency.id)
         .or_else(|| chosen.get(&dependency.id));
       match decided {
-        Some(selected) if !req.matches(selected) => {
+        Some(selected) if !meets(&req, selected) => {
           return Err(match frozen.get(&dependency.id) {
             Some(why) => kept_conflict(
               &dependency.id,
@@ -814,7 +822,13 @@ fn walk<'a, S: PackageSource>(
       .manifest
       .release(version)
       .expect("chosen version exists");
-    let artifact = match select_artifact(release, request.target) {
+    let installed = request.state.get(&id);
+    // Where a release has an archive per format, the one that holds what was
+    // asked for; the first otherwise, as the manifest prefers.
+    let wanted = request
+      .formats
+      .wanted(&id, request.roots.contains(&id), installed);
+    let artifact = match select_artifact_for(release, request.target, wanted.as_deref()) {
       Some(artifact) => Some(artifact),
       // A pack legitimately has nothing to download.
       None if entry.manifest.kind == PackageKind::Pack => None,
@@ -827,7 +841,6 @@ fn walk<'a, S: PackageSource>(
       }
     };
 
-    let installed = request.state.get(&id);
     let formats = request
       .formats
       .effective(&id, request.roots.contains(&id), artifact, installed)
@@ -888,8 +901,16 @@ fn walk<'a, S: PackageSource>(
   })
 }
 
+/// Whether `version` meets `req`. Asking for no version in particular is met
+/// by any, a pre-release included, which `*` itself never matches.
+fn meets(req: &VersionReq, version: &Version) -> bool {
+  *req == VersionReq::STAR || req.matches(version)
+}
+
 /// Picks the highest release satisfying every constraint and this target,
-/// and where there is one, everything in `learned` too.
+/// and where there is one, everything in `learned` too. `installed` is the
+/// version installed where it is to be kept if it can be, `current` whatever
+/// is done with it.
 #[allow(clippy::too_many_arguments)]
 fn select_version(
   manifest: &Manifest,
@@ -899,13 +920,14 @@ fn select_version(
   required: Option<&Version>,
   pin: Option<&Version>,
   installed: Option<&Version>,
+  current: Option<&Version>,
 ) -> Result<Version> {
   // A required version comes from an imported environment file. Unlike a
   // pin it cannot degrade into "something close": an import that silently
   // installed a different version would not have reproduced anything.
   if let Some(wanted) = required {
     for (requirer, req) in constraints {
-      if !req.matches(wanted) {
+      if !meets(req, wanted) {
         return Err(Error::Resolve(ResolveError::PinConflict {
           id: manifest.id.clone(),
           pinned: wanted.clone(),
@@ -928,7 +950,7 @@ fn select_version(
   // reported rather than quietly overriding the user's choice (§27).
   if let Some(pinned) = pin {
     for (requirer, req) in constraints {
-      if !req.matches(pinned) {
+      if !meets(req, pinned) {
         return Err(Error::Resolve(ResolveError::PinConflict {
           id: manifest.id.clone(),
           pinned: pinned.clone(),
@@ -947,7 +969,7 @@ fn select_version(
   // yanked one: its source withdrew it, broken or unsafe, and keeping it
   // would leave every import on it until someone ran `upgrade`.
   if let Some(installed) = installed
-    && constraints.iter().all(|(_, req)| req.matches(installed))
+    && constraints.iter().all(|(_, req)| meets(req, installed))
     && let Some(release) = manifest.release(installed)
     && !release.is_yanked()
     && (manifest.kind == PackageKind::Pack || select_artifact(release, target).is_some())
@@ -955,7 +977,7 @@ fn select_version(
     return Ok(installed.clone());
   }
 
-  let candidates = manifest.releases_newest_first();
+  let candidates = manifest.releases_by_preference(current);
   if candidates.is_empty() {
     return Err(Error::Resolve(ResolveError::NoReleaseForTarget {
       id: manifest.id.clone(),
@@ -973,7 +995,7 @@ fn select_version(
       constraints
         .iter()
         .chain(learned)
-        .all(|(_, req)| req.matches(&release.version))
+        .all(|(_, req)| meets(req, &release.version))
         && (!needs_artifact || select_artifact(release, target).is_some())
     })
   {
@@ -984,7 +1006,7 @@ fn select_version(
   for release in &candidates {
     if !constraints
       .iter()
-      .all(|(_, req)| req.matches(&release.version))
+      .all(|(_, req)| meets(req, &release.version))
     {
       continue;
     }
@@ -1014,7 +1036,7 @@ fn select_version(
     .filter(|release| {
       constraints
         .iter()
-        .all(|(_, req)| req.matches(&release.version))
+        .all(|(_, req)| meets(req, &release.version))
     })
     .find_map(|release| release.artifacts_for(target).next())
   {
@@ -1041,6 +1063,27 @@ fn select_artifact<'a>(release: &'a Release, target: &Target) -> Option<&'a Arti
   release
     .artifacts_for(target)
     .find(|artifact| crate::install::installable(artifact))
+}
+
+/// [`select_artifact`], preferring the one that offers the most of `wanted`.
+fn select_artifact_for<'a>(
+  release: &'a Release,
+  target: &Target,
+  wanted: Option<&BTreeSet<Format>>,
+) -> Option<&'a Artifact> {
+  let Some(wanted) = wanted else {
+    return select_artifact(release, target);
+  };
+  let met = |artifact: &Artifact| {
+    crate::formats::offered(artifact)
+      .intersection(wanted)
+      .count()
+  };
+  release
+    .artifacts_for(target)
+    .filter(|artifact| crate::install::installable(artifact))
+    // The first of those that tie.
+    .min_by_key(|artifact| std::cmp::Reverse(met(artifact)))
 }
 
 /// Orders packages so dependencies come first, reporting any cycle.
@@ -1388,6 +1431,23 @@ mod tests {
     .unwrap();
     // Declaration order in the file must not matter.
     assert_eq!(resolution.order[0].version, Version::new(1, 3, 4));
+  }
+
+  #[test]
+  fn a_pre_release_is_picked_only_where_nothing_stable_is() {
+    let fixture = Fixture::new()
+      .add("foo", &[("1.0.0", &[]), ("2.0.0-beta.1", &[])])
+      .add("early", &[("0.1.0-alpha", &[])])
+      .add("needy", &[("1.0.0", &["early"])]);
+    let fresh = resolve_in(&fixture, &State::default(), &["foo", "needy"]).unwrap();
+    assert_eq!(version_of(&fresh, "foo"), "1.0.0");
+    // Needed at no version in particular, which a pre-release meets.
+    assert_eq!(version_of(&fresh, "early"), "0.1.0-alpha");
+
+    // Someone on the pre-release is not taken back to the older release.
+    let state = installed(&[("foo", "2.0.0-beta.1", &[])]);
+    let upgrade = resolve_in(&fixture, &state, &["foo"]).unwrap();
+    assert_eq!(version_of(&upgrade, "foo"), "2.0.0-beta.1");
   }
 
   #[test]
@@ -2226,7 +2286,7 @@ mod tests {
       &BTreeMap::new(),
     );
     assert_eq!(frozen.get(&id("foo")), Some(&Frozen::NoReleaseForTarget));
-    assert!(newest_installable(&fixture.packages[&id("foo")].manifest, &linux()).is_none());
+    assert!(newest_installable(&fixture.packages[&id("foo")].manifest, &linux(), None).is_none());
   }
 
   #[test]

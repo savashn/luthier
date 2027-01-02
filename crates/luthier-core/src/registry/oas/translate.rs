@@ -216,17 +216,26 @@ pub fn package(entry: &OasPackage) -> Result<Translated, String> {
   let manifest = Manifest {
     schema: luthier_manifest::SCHEMA_VERSION,
     id,
-    name: version.name.clone(),
+    name: shown(&version.name),
     kind,
     category,
     tags: version
       .tags
       .iter()
-      .map(|t| t.trim().to_ascii_lowercase())
+      .map(|t| shown(t).to_ascii_lowercase())
       .filter(|t| !t.is_empty())
       .collect(),
     content,
-    description: (!version.description.is_empty()).then(|| version.description.clone()),
+    // Its lines are kept, and nothing else a terminal would act on.
+    description: Some(
+      version
+        .description
+        .lines()
+        .map(shown)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .filter(|text| !text.is_empty()),
     homepage: homepage.clone(),
     repository: homepage,
     documentation: None,
@@ -238,7 +247,7 @@ pub fn package(entry: &OasPackage) -> Result<Translated, String> {
     authors: if version.author.is_empty() {
       Vec::new()
     } else {
-      vec![version.author.clone()]
+      vec![shown(&version.author)]
     },
     license: mapped.license,
     releases: built.into_iter().map(|(release, _)| release).collect(),
@@ -253,7 +262,7 @@ pub fn package(entry: &OasPackage) -> Result<Translated, String> {
   });
   Ok(Translated {
     manifest,
-    notes,
+    notes: notes.iter().map(|note| shown(note)).collect(),
     summary,
   })
 }
@@ -424,9 +433,7 @@ fn classify(kind: &str, files: &[OasFile]) -> (PackageKind, Category) {
     .iter()
     .flat_map(|f| f.contains.iter().map(String::as_str))
     .collect();
-  let has_plugin = contains
-    .iter()
-    .any(|c| matches!(*c, "clap" | "vst3" | "lv2" | "vst" | "dll" | "component"));
+  let has_plugin = contains.iter().any(|c| is_program(c));
   let has_content = contains.iter().any(|c| content_value(c).is_some());
 
   match kind {
@@ -435,6 +442,30 @@ fn classify(kind: &str, files: &[OasFile]) -> (PackageKind, Category) {
     "effect" => (PackageKind::Plugin, Category::Effect),
     _ => (PackageKind::Plugin, Category::Utility),
   }
+}
+
+/// Whether a `contains` value names something that plays by itself, which
+/// this build may have no installer for: a VST2 `so`, a standalone `elf`.
+fn is_program(raw: &str) -> bool {
+  matches!(
+    raw,
+    "clap" | "vst3" | "lv2" | "vst" | "so" | "dll" | "component" | "elf"
+  )
+}
+
+/// Text from upstream as it is shown: control characters would be obeyed by
+/// the terminal it is printed on, and the ones that change the direction of
+/// text would disguise what is next to them.
+fn shown(raw: &str) -> String {
+  raw
+    .chars()
+    .filter(
+      |c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'),
+    )
+    .map(|c| if c.is_control() { ' ' } else { c })
+    .collect::<String>()
+    .trim()
+    .to_owned()
 }
 
 /// What upstream's `contains` names that only an engine can play.
@@ -525,15 +556,17 @@ fn artifacts_for_file(file: &OasFile) -> Result<Vec<Artifact>, String> {
 ///
 /// `so`, `dll`, `elf` and `component` name things with no installer here, so
 /// they are dropped rather than translated into something that would resolve
-/// and then fail.
+/// and then fail. Content beside a program is the program's own, and placing
+/// it as a library too would install the whole archive a second time.
 fn declared_formats(contains: &[String]) -> Vec<Format> {
+  let program = contains.iter().any(|c| is_program(c));
   let mut formats: Vec<Format> = contains
     .iter()
     .filter_map(|c| match c.as_str() {
       "clap" => Some(Format::Clap),
       "vst3" => Some(Format::Vst3),
       "lv2" => Some(Format::Lv2),
-      other if content_value(other).is_some() => Some(Format::Library),
+      other if !program && content_value(other).is_some() => Some(Format::Library),
       _ => None,
     })
     .collect();
@@ -654,6 +687,39 @@ mod tests {
     assert!(artifact.install.is_empty());
     assert!(artifact.derive_install);
     assert!(artifact.is_installable());
+  }
+
+  #[test]
+  fn what_a_terminal_would_obey_is_taken_out_of_the_text() {
+    let mut value: serde_json::Value = serde_json::from_str(WSTD_EQ).unwrap();
+    let version = &mut value["versions"]["1.1.1"];
+    version["name"] = "WSTD\u{1b}]0;x\u{7} EQ\u{202e}".into();
+    version["author"] = "a\u{9b}31m".into();
+    version["description"] = "one\ntwo\r\u{1b}[2J".into();
+    let manifest = package(&entry(&value.to_string())).unwrap().manifest;
+    assert_eq!(manifest.name, "WSTD ]0;x  EQ");
+    assert_eq!(manifest.authors, ["a 31m"]);
+    assert_eq!(manifest.description.as_deref(), Some("one\ntwo  [2J"));
+  }
+
+  #[test]
+  fn content_beside_a_plugin_is_not_a_library_to_install() {
+    // `airwindows` is an effect filed as containing SFZ: as a library too,
+    // its whole archive would be placed a second time.
+    let with = |contains: &str| {
+      let json = WSTD_EQ.replace(r#"["so","vst3","clap","lv2"]"#, contains);
+      let manifest = package(&entry(&json)).unwrap().manifest;
+      manifest.releases[0].artifacts[0].provides.clone()
+    };
+    assert_eq!(with(r#"["clap","sfz"]"#), [Format::Clap]);
+    assert_eq!(with(r#"["sfz"]"#), [Format::Library]);
+  }
+
+  #[test]
+  fn a_sampler_with_only_a_vst2_build_is_not_a_library() {
+    let files = entry(&WSTD_EQ.replace(r#"["so","vst3","clap","lv2"]"#, r#"["so","sfz"]"#));
+    let files = &files.versions["1.1.1"].files[..1];
+    assert_eq!(classify("sampler", files).0, PackageKind::Plugin);
   }
 
   #[test]

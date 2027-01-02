@@ -388,13 +388,9 @@ impl UnknownFields for Artifact {
 }
 
 impl Manifest {
-  /// The highest non-yanked release, if any.
+  /// The release worth having first, if any is not yanked.
   pub fn latest_release(&self) -> Option<&Release> {
-    self
-      .releases
-      .iter()
-      .filter(|r| !r.is_yanked())
-      .max_by(|a, b| a.version.cmp(&b.version))
+    self.releases_by_preference(None).into_iter().next()
   }
 
   /// A specific release by exact version.
@@ -409,6 +405,18 @@ impl Manifest {
   pub fn releases_newest_first(&self) -> Vec<&Release> {
     let mut all: Vec<&Release> = self.releases.iter().filter(|r| !r.is_yanked()).collect();
     all.sort_by(|a, b| b.version.cmp(&a.version));
+    all
+  }
+
+  /// Releases in the order to choose from, ignoring yanked ones: newest
+  /// first, a pre-release only after every stable one. Someone who has a
+  /// pre-release `installed` follows them, or their next upgrade would be a
+  /// step back.
+  pub fn releases_by_preference(&self, installed: Option<&Version>) -> Vec<&Release> {
+    let mut all = self.releases_newest_first();
+    if installed.is_none_or(|version| version.pre.is_empty()) {
+      all.sort_by_key(|release| !release.version.pre.is_empty());
+    }
     all
   }
 
