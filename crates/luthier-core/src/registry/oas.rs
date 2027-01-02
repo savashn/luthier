@@ -573,8 +573,10 @@ impl RegistryProvider for OasRegistry {
       return completion;
     };
     self.forget_documents(&listing);
-    // Only what was asked for is looked at: a summary this build lists
-    // (one with a file for one of its targets) and no current document of.
+    // Only what was asked for is looked at: a summary with no current
+    // document kept. One whose latest version has no archive is asked for
+    // too, though `search` does not list it until then: the listing names
+    // that version alone, and an older one may install.
     // One whose current document had nothing installable was read in full
     // already, and asking again changes nothing until the listing moves.
     let ids = listed_ids(&listing);
@@ -584,7 +586,6 @@ impl RegistryProvider for OasRegistry {
         let (id, _) = ids.get(listed.slug.as_str())?;
         (wanted.contains(id) && listed.is_summary()).then(|| (id.clone(), listed))
       })
-      .filter(|(_, listed)| translate::package(listed).is_ok())
       .filter(|(_, listed)| {
         !self
           .read_document(listed)
@@ -1233,6 +1234,55 @@ mod tests {
       registry.complete(&wstd_eq(), true).await,
       Completion::default()
     );
+    assert_eq!(document_requests(&server).await, 1);
+  }
+
+  #[tokio::test]
+  async fn an_older_version_installs_where_the_latest_has_no_archive() {
+    let only_installers = |json: String, version: &str| {
+      let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+      let package = match value.get_mut("wasted-audio/wstd-eq") {
+        Some(listed) => listed,
+        None => &mut value,
+      };
+      for file in package["versions"][version]["files"]
+        .as_array_mut()
+        .unwrap()
+      {
+        file["type"] = "installer".into();
+      }
+      value.to_string()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (server, registry) = served_in_summary(
+      dir.path(),
+      // Beside another package, since a listing of none is a broken one.
+      {
+        let listing = only_installers(summary_listing("1.1.0"), "1.1.0");
+        let mut listing: serde_json::Value = serde_json::from_str(&listing).unwrap();
+        let two: serde_json::Value = serde_json::from_str(TWO_ORGS).unwrap();
+        listing["figbug/mverb"] = two["figbug/mverb"].clone();
+        listing.to_string()
+      },
+      only_installers(document("1.1.0", &["1.0.0", "1.1.0"]), "1.1.0"),
+    )
+    .await;
+    registry.refresh().await.unwrap();
+    let id = PackageId::new("wstd-eq").unwrap();
+    assert!(!registry.load_index().unwrap().packages.contains_key(&id));
+
+    let completion = registry.complete(&wstd_eq(), false).await;
+    assert!(completion.failures.is_empty(), "{completion:?}");
+    let index = registry.load_index().unwrap();
+    let versions: Vec<String> = index.packages[&id]
+      .manifest
+      .releases
+      .iter()
+      .map(|r| r.version.to_string())
+      .collect();
+    assert_eq!(versions, ["1.0.0"]);
+
+    registry.complete(&wstd_eq(), false).await;
     assert_eq!(document_requests(&server).await, 1);
   }
 

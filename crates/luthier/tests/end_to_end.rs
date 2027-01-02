@@ -5429,3 +5429,50 @@ fn a_location_no_longer_used_loses_its_marker() {
   run_ok(fixture.luthier().args(["location", "reset", "libraries"]));
   assert_eq!(std::fs::read_dir(&disk).unwrap().count(), 0);
 }
+
+#[test]
+fn a_release_that_newly_needs_missing_software_holds_back_only_its_package() {
+  let fixture = Fixture::new();
+  let artifact = fixture.make_artifact("Alpha");
+  fixture.add_plugin("alpha", "1.0.0", &artifact, &[]);
+  let artifact = fixture.make_artifact("Beta");
+  fixture.add_plugin("beta", "1.0.0", &artifact, &[]);
+  run_ok(fixture.luthier().args(["install", "alpha", "beta"]));
+
+  fixture.add_external_engine();
+  let artifact = fixture.make_artifact("Alpha");
+  fixture.add_plugin("alpha", "2.0.0", &artifact, &["engine"]);
+  let artifact = fixture.make_artifact("Beta");
+  fixture.add_plugin("beta", "2.0.0", &artifact, &[]);
+
+  let outdated = fixture.luthier().arg("outdated").output().unwrap();
+  let said = format!(
+    "{}{}",
+    stdout_of(&outdated),
+    String::from_utf8_lossy(&outdated.stderr)
+  );
+  assert!(said.contains("engine is required"), "{said}");
+
+  run_ok(fixture.luthier().arg("upgrade"));
+  let versions = |id: &str| {
+    let list = run_ok(fixture.luthier().args(["list", "--json"]));
+    let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    let package = list.as_array().unwrap().iter().find(|p| p["id"] == id);
+    package.unwrap()["version"].as_str().unwrap().to_owned()
+  };
+  assert_eq!(versions("alpha"), "1.0.0");
+  assert_eq!(versions("beta"), "2.0.0");
+
+  // Named, it is refused with the reason.
+  let named = fixture
+    .luthier()
+    .args(["upgrade", "alpha"])
+    .output()
+    .unwrap();
+  assert_eq!(named.status.code(), Some(6));
+
+  // And with the software there, it goes ahead.
+  std::fs::write(fixture.clap_dir().join("engine.clap"), elf_shared_object()).unwrap();
+  run_ok(fixture.luthier().arg("upgrade"));
+  assert_eq!(versions("alpha"), "2.0.0");
+}

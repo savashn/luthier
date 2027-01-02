@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 969 tests (258 the GUI's), fully offline
+cargo test --workspace                     # 971 tests (258 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -46,10 +46,13 @@ CI also checks the MSRV with Rust 1.93 (`cargo check --all-targets`). A
 dependency update that raises it fails there; `cargo update` already picks
 the newest version that allows 1.93.
 
-`nix` does not work in Claude Code's sandbox, because the sandbox forbids
+`nix` does not work in Claude Code's sandbox on that machine, because the sandbox forbids
 creating Unix sockets, which the Nix daemon needs ("cannot create Unix domain
 socket: Operation not permitted"). The daemon itself is running; the user runs
 `nix` commands (`make nix-build`, `make flake-update`, `make update-all`) outside the sandbox.
+It does work in a Claude Code cloud session; evaluate `nix/tests/eval.nix` from
+a fresh clone there, since it copies the checkout, `target/` included, into the
+store.
 
 Manual run against extras, which lives in this repository under `extras/`:
 
@@ -239,7 +242,10 @@ the crate map keeps that out of `luthier-manifest`.
   over-counts — whether a file is an archive this build reads is in the
   URL — so a package can turn out uninstallable once read; it stays a
   summary saying so (`unavailable`) and is not fetched again until the
-  listing moves. `import` reads its file before the session fetches, since
+  listing moves. One whose latest version has no archive at all is not in
+  the index, but a command that names it, or finds it installed, fetches
+  its document all the same, since an older version may install. `import`
+  reads its file before the session fetches, since
   stdin can be read once. `298f922` once refused such a listing as an
   index of nothing; a truly reshaped one still is.
 - **Extras is built in; the OAS index refreshes itself.** `build.rs` embeds
@@ -527,8 +533,8 @@ the crate map keeps that out of `luthier-manifest`.
   (`resolve_upgrade`, `Unresolvable`, `ResolveRequest::held`): it and
   what it needs stay at the version installed, as for a gone package, so
   the rest upgrades without moving a shared dependency past what it
-  needs (`HeldBy`, reported as `NeededByHeldBack`). Held back is what
-  fails on its own, never what sorts last; where roots resolve alone and
+  needs (`HeldBy`, reported as `NeededByHeldBack`). So is one whose new release needs an
+  `external` that is missing. Held back is what fails on its own, never what sorts last; where roots resolve alone and
   clash only with each other, a minimal set that clashes, found in order
   of ID, is held back whole, one clash at a time, since which one moves is the user's call.
   If even holding everything resolves nothing, `outdated` still lists

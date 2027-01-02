@@ -2532,6 +2532,10 @@ impl Session {
   /// call, and `upgrade <package>` makes it. Then the next, so one clash
   /// holds back only the packages in it. What succeeds at once costs one
   /// resolution.
+  ///
+  /// A release that newly needs software missing from this machine fails
+  /// here too, though it resolves: the plan would be refused for it, and
+  /// with it every other package's upgrade.
   fn resolve_upgrade<'a>(
     &self,
     index: &'a RegistryIndex,
@@ -2556,6 +2560,15 @@ impl Session {
           formats: &self.formats,
         },
       )
+      .and_then(|resolution| {
+        if let Some(missing) = resolution.missing_externals().next() {
+          return Err(Error::Resolve(ResolveError::ExternalMissing {
+            id: missing.id.clone(),
+            provisioning_hint: missing.provisioning_hint.clone(),
+          }));
+        }
+        Ok(resolution)
+      })
     };
     // Whether `roots` resolve with `held` held: the error if not.
     let clashes = |roots: &[PackageId], held: &BTreeSet<PackageId>| match resolve(roots, held) {
@@ -4809,7 +4822,14 @@ struct HeldBack {
 impl HeldBack {
   fn of(error: &ResolveError) -> Self {
     Self {
-      detail: error.to_string(),
+      detail: match error {
+        // What to do about it is known, and is not in the message itself.
+        ResolveError::ExternalMissing {
+          provisioning_hint: Some(hint),
+          ..
+        } => format!("{error}. {hint}"),
+        _ => error.to_string(),
+      },
       not_found: matches!(error, ResolveError::NotFound { .. }),
     }
   }
