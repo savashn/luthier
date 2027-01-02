@@ -394,7 +394,9 @@ impl Session {
     &self.layout
   }
 
-  /// Refuses when a location the user chose for one of `kinds` is missing.
+  /// Refuses when a location the user chose for one of `kinds` is missing,
+  /// or lacks its marker. One chosen before there were markers is given its
+  /// own here, once what is in it shows that it is the right one.
   ///
   /// Each operation names only what it touches, so a samples disk left
   /// unplugged does not stop `refresh`, and a missing cache disk does not
@@ -402,17 +404,19 @@ impl Session {
   /// a disk that is not there finds every file already gone, and the
   /// package would leave state with its files still on the disk.
   fn require_locations(&self, kinds: &[LocationKind]) -> Result<()> {
-    match self
-      .layout
-      .unavailable_locations()
-      .into_iter()
+    for (kind, path) in self.layout.unavailable_locations() {
       // A format with a directory of its own is part of "the plugins".
-      .find(|(kind, _)| {
-        kinds.contains(kind) || (kind.format().is_some() && kinds.contains(&LocationKind::Plugins))
-      }) {
-      Some((kind, path)) => Err(Error::LocationUnavailable { kind, path }),
-      None => Ok(()),
+      if !kinds.contains(&kind)
+        && !(kind.format().is_some() && kinds.contains(&LocationKind::Plugins))
+      {
+        continue;
+      }
+      if !is_in_use(kind, &path, &crate::state::load(&self.layout)?) {
+        return Err(unavailable(kind, path));
+      }
+      crate::layout::mark_location(&path)?;
     }
+    Ok(())
   }
 
   pub fn target(&self) -> &Target {
@@ -1394,7 +1398,11 @@ impl Session {
   fn recover_before_planning(&self) {
     let pending = std::fs::read_dir(self.layout.transactions_dir())
       .is_ok_and(|mut entries| entries.next().is_some());
-    if pending && let Err(error) = self.lock_for_changes() {
+    if pending
+      && let Err(error) = self
+        .require_locations(&LocationKind::ALL)
+        .and_then(|()| self.lock_for_changes())
+    {
       tracing::debug!(%error, "interrupted installations were not looked at");
     }
   }
@@ -3587,11 +3595,15 @@ impl Storage {
   /// Every movable part and where it is now.
   pub fn show(&self) -> Result<Vec<LocationSummary>> {
     let config = Config::load(&self.home)?;
-    Ok(Self::summarise(&self.located(&config)))
+    Ok(Self::summarise(
+      &self.located(&config),
+      &crate::state::load(&self.home)?,
+    ))
   }
 
-  fn summarise(layout: &Layout) -> Vec<LocationSummary> {
-    let missing = layout.unavailable_locations();
+  fn summarise(layout: &Layout, state: &State) -> Vec<LocationSummary> {
+    let mut missing = layout.unavailable_locations();
+    missing.retain(|(kind, path)| !is_in_use(*kind, path, state));
     LocationKind::ALL
       .into_iter()
       .map(|kind| LocationSummary {
@@ -3631,7 +3643,10 @@ impl Storage {
   ///
   /// `path` must be a directory that exists: this is the moment to find out
   /// that a disk is not mounted, rather than after an install has filled the
-  /// empty mount point underneath it. Nothing already installed is moved,
+  /// empty mount point underneath it. It is given the marker that tells it
+  /// from that mount point afterwards, unless it is the location already and
+  /// has lost it: the disk may be unmounted now, and the Home Manager module
+  /// sets its locations again at every switch. Nothing already installed is moved,
   /// and so nothing installed may be left behind either — see
   /// [`Storage::refuse_stranding`].
   pub fn set(&self, kind: LocationKind, path: &Path) -> Result<Vec<LocationSummary>> {
@@ -3668,6 +3683,7 @@ impl Storage {
     let before = self.located(&before_config);
 
     let mut config = before_config.clone();
+    let old = config.locations.get(kind).map(Path::to_path_buf);
     config.locations.set(kind, path);
     let after = self.located(&config);
 
@@ -3675,8 +3691,24 @@ impl Storage {
       self.refuse_nesting(&after, kind)?;
       Self::refuse_stranding(&before, kind, guard.state())?;
     }
+    let new = after.locations().get(kind);
+    if let Some(new) = new
+      && after
+        .unavailable_locations()
+        .iter()
+        .any(|(unmarked, _)| *unmarked == kind)
+    {
+      if old.as_deref() == Some(new) && !is_in_use(kind, new, guard.state()) {
+        return Err(unavailable(kind, new.to_path_buf()));
+      }
+      crate::layout::mark_location(new)?;
+    }
     config.save(&self.home)?;
-    Ok(Self::summarise(&after))
+    // No longer ours to mark. Left where the disk is not there to clean.
+    if let Some(old) = old.filter(|old| Some(old.as_path()) != new) {
+      let _ = std::fs::remove_file(old.join(crate::layout::LOCATION_MARKER));
+    }
+    Ok(Self::summarise(&after, guard.state()))
   }
 
   /// A location inside another, or around one, would let a package ID name
@@ -3772,6 +3804,33 @@ impl Storage {
       &self.located(&config),
       |var| std::env::var_os(var),
     ))
+  }
+}
+
+/// Whether `path`, without a marker, is all the same the location in use: it
+/// was chosen before there were markers. Everything recorded below it has to
+/// be there, since a mount point an older version wrote into holds only a
+/// part. Nothing records what the cache holds, and a wrong one costs only
+/// its space.
+fn is_in_use(kind: LocationKind, path: &Path, state: &State) -> bool {
+  if kind == LocationKind::Cache {
+    return path.join("artifacts").is_dir();
+  }
+  let mut recorded = state
+    .packages
+    .values()
+    .flat_map(|package| &package.files)
+    .map(|file| file.path())
+    .filter(|file| file.starts_with(path))
+    .peekable();
+  recorded.peek().is_some() && recorded.all(|file| file.symlink_metadata().is_ok())
+}
+
+fn unavailable(kind: LocationKind, path: PathBuf) -> Error {
+  Error::LocationUnavailable {
+    kind,
+    unmarked: path.is_dir(),
+    path,
   }
 }
 

@@ -1045,7 +1045,7 @@ fn settings(options: &Options, request: Request) -> Answer {
     locations: storage.show(),
     formats: storage.formats(),
     formats_set: of_formats && matches!(change, Some(Ok(()))),
-    change: change.map(|made| made.map_err(|e| e.to_string())),
+    change: change.map(|made| made.map_err(|e| told(&e))),
   }
 }
 

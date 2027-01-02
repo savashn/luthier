@@ -421,7 +421,9 @@ programs.luthier.locations = {
 
 The directories must already exist. Luthier never creates them, so that a
 disk that is not mounted is noticed rather than filled underneath: until it
-is mounted, a switch warns and installs nothing at all. Moving a location that
+is mounted, a switch warns and installs nothing at all. It tells by the file
+`.luthier-location` it puts in each, so mount the disk before the first
+switch that names it. Moving a location that
 packages are already installed in is refused; remove them, switch, and they
 are installed in the new place.
 

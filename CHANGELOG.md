@@ -48,6 +48,11 @@ What a review of the whole code found.
   deletes nothing it should not.
 - A package pinned at a version no longer published, or needing software
   that is not installed, no longer stops every other package's upgrade.
+- The empty mount point an unmounted disk leaves behind is no longer taken
+  for the location on it and written into. `location set` puts a file,
+  `.luthier-location`, in the directory, and one without it is refused; a
+  location chosen earlier is given its file once what is installed there is
+  found in it.
 - `verify` and the check for local changes see replaced links and files that
   cannot be read.
 - A download that was already whole is accepted instead of failing to

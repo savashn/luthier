@@ -5335,3 +5335,97 @@ fn a_location_named_as_shell_code_is_exported_not_run() {
   );
   assert!(!marker.exists());
 }
+
+/// A fixture whose sample libraries are on a disk, with `vsco2` installed
+/// there; the disk, and where `unmount` puts what it holds.
+fn library_on_a_disk() -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
+  let fixture = Fixture::new();
+  let library = fixture.make_library_artifact("VSCO-2-CE");
+  fixture.add_library("vsco2", "1.1.0", "VSCO-2-CE", &library);
+  let disk = fixture.dir.path().join("external");
+  std::fs::create_dir_all(&disk).unwrap();
+  run_ok(
+    fixture
+      .luthier()
+      .args(["location", "set", "libraries"])
+      .arg(&disk),
+  );
+  run_ok(fixture.luthier().args(["install", "vsco2"]));
+  let elsewhere = fixture.dir.path().join("unplugged");
+  (fixture, disk, elsewhere)
+}
+
+/// The disk is unplugged, and its mount point stays behind.
+fn unmount(disk: &Path, elsewhere: &Path) {
+  std::fs::rename(disk, elsewhere).unwrap();
+  std::fs::create_dir(disk).unwrap();
+}
+
+#[test]
+fn a_mount_point_left_behind_is_not_taken_for_the_disk() {
+  let (fixture, disk, elsewhere) = library_on_a_disk();
+  assert!(disk.join(".luthier-location").is_file());
+  unmount(&disk, &elsewhere);
+
+  let set_again = ["location", "set", "libraries", disk.to_str().unwrap()];
+  for command in [
+    &["install", "vsco2", "--force"][..],
+    &["remove", "vsco2"],
+    &["verify"],
+    // As the Home Manager module does at every switch.
+    &set_again,
+  ] {
+    let output = fixture.luthier().args(command).output().unwrap();
+    assert!(!output.status.success(), "{command:?} went ahead");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mount the disk"), "{command:?}: {stderr}");
+  }
+  assert_eq!(std::fs::read_dir(&disk).unwrap().count(), 0);
+  assert!(run_ok(fixture.luthier().arg("location")).contains("MISSING"));
+
+  std::fs::remove_dir(&disk).unwrap();
+  std::fs::rename(&elsewhere, &disk).unwrap();
+  run_ok(fixture.luthier().args(["remove", "vsco2"]));
+}
+
+#[test]
+fn a_location_chosen_before_there_were_markers_keeps_working() {
+  let (fixture, disk, elsewhere) = library_on_a_disk();
+  let marker = disk.join(".luthier-location");
+
+  std::fs::remove_file(&marker).unwrap();
+  assert!(!run_ok(fixture.luthier().arg("location")).contains("MISSING"));
+  assert!(!marker.exists(), "showing it writes nothing");
+  run_ok(fixture.luthier().arg("verify"));
+  assert!(
+    marker.is_file(),
+    "what is installed there shows it is the one"
+  );
+
+  // Not one that holds something, but not what is installed there.
+  unmount(&disk, &elsewhere);
+  std::fs::create_dir(disk.join("Other samples")).unwrap();
+  fixture.luthier().arg("verify").assert().failure();
+  assert!(!marker.exists());
+
+  // Unless the user says so, as the message tells them to.
+  std::fs::write(&marker, "").unwrap();
+  let output = fixture.luthier().arg("verify").output().unwrap();
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(!stderr.contains("mount the disk"), "{stderr}");
+}
+
+#[test]
+fn a_location_no_longer_used_loses_its_marker() {
+  let fixture = Fixture::new();
+  let disk = fixture.dir.path().join("external");
+  std::fs::create_dir_all(&disk).unwrap();
+  run_ok(
+    fixture
+      .luthier()
+      .args(["location", "set", "libraries"])
+      .arg(&disk),
+  );
+  run_ok(fixture.luthier().args(["location", "reset", "libraries"]));
+  assert_eq!(std::fs::read_dir(&disk).unwrap().count(), 0);
+}

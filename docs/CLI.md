@@ -152,7 +152,10 @@ in [Opening libraries in a player](PLAYERS.md).
 `luthier location set` moves downloads, sample libraries, every plugin
 format, or one format, to a directory you create yourself, for instance on an
 external disk. While that disk is not mounted, anything that would write to
-it is refused rather than written to the disk underneath. Hosts do not search
+it is refused rather than written to the disk underneath. Luthier tells by a
+small file it puts in the directory, `.luthier-location`, which the empty
+mount point left behind does not have; leave it there. Mount the disk before
+`location set`, which cannot tell a mount point from a new directory. Hosts do not search
 a moved plugin directory on their own; `luthier location search-path` prints
 the exports that tell them to.
 

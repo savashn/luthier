@@ -77,6 +77,19 @@ impl std::fmt::Display for LocationKind {
   }
 }
 
+/// The file `location set` puts in a directory the user chose. It is on the
+/// disk, so the empty directory an unmounted disk leaves behind lacks it.
+pub const LOCATION_MARKER: &str = ".luthier-location";
+
+/// Puts [`LOCATION_MARKER`] in `path`, a directory that exists.
+pub fn mark_location(path: &Path) -> crate::Result<()> {
+  crate::fsutil::write_atomic(
+    &path.join(LOCATION_MARKER),
+    b"Luthier keeps files in this directory. This file tells it that the disk is\n\
+      mounted: without it, Luthier writes nothing here.\n",
+  )
+}
+
 /// Directories the user chose in place of the defaults, typically on another
 /// disk. Stored in `config.json`; absent means the default.
 ///
@@ -84,7 +97,8 @@ impl std::fmt::Display for LocationKind {
 /// external disk that is not mounted leaves its mount point behind as an
 /// ordinary empty directory — or leaves nothing, and then creating the path
 /// would put gigabytes of samples on the disk the user was trying to spare.
-/// So a configured location that is missing is a refusal
+/// So each holds a file saying it is one ([`LOCATION_MARKER`]), and a
+/// configured location without it is a refusal
 /// ([`Layout::unavailable_locations`]), never a `create_dir_all`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Locations {
@@ -235,8 +249,8 @@ impl Layout {
     &self.locations
   }
 
-  /// Configured locations that are not a directory right now — most likely
-  /// a disk that is not mounted.
+  /// Configured locations that are not there right now, or do not hold
+  /// their marker — most likely a disk that is not mounted.
   ///
   /// Anything that writes checks this first, so a missing disk costs a
   /// refusal rather than a copy of everything on the disk underneath.
@@ -244,7 +258,7 @@ impl Layout {
     self
       .locations
       .configured()
-      .filter(|(_, path)| !path.is_dir())
+      .filter(|(_, path)| !path.join(LOCATION_MARKER).is_file())
       .map(|(kind, path)| (kind, path.to_path_buf()))
       .collect()
   }

@@ -91,12 +91,22 @@ pub enum Error {
   #[error("{0}")]
   InvalidArgument(String),
 
-  /// A directory the user chose for `kind` is not there. Most likely a disk
-  /// that is not mounted, which is why nothing creates it instead.
-  #[error("the {kind} location {} does not exist or is not a directory", path.display())]
+  /// A directory the user chose for `kind` is not there, or is without the
+  /// file that marks it (`unmarked`). Most likely a disk that is not
+  /// mounted, which is why nothing creates it instead.
+  #[error(
+    "the {kind} location {} {}",
+    path.display(),
+    if *unmarked {
+      format!("does not hold the file that marks it, {}", crate::layout::LOCATION_MARKER)
+    } else {
+      "does not exist or is not a directory".to_owned()
+    }
+  )]
   LocationUnavailable {
     kind: crate::layout::LocationKind,
     path: PathBuf,
+    unmarked: bool,
   },
 
   /// Packages failed under `--keep-going`. The outcome says which and
@@ -189,9 +199,23 @@ impl Error {
                  affected packages with `luthier install --force <package>`."
           .into(),
       ),
-      Error::LocationUnavailable { kind, .. } => Some(format!(
-        "If it is on an external disk, mount the disk and try again. To go back \
-         to the default location, run `luthier location reset {kind}`."
+      Error::LocationUnavailable {
+        kind,
+        path,
+        unmarked,
+      } => Some(format!(
+        "If it is on an external disk, mount the disk and try again. {}To go back \
+         to the default location, run `luthier location reset {kind}`.",
+        if *unmarked {
+          format!(
+            "If this is the right directory, with its disk mounted, create an empty file \
+             called {} in {}. ",
+            crate::layout::LOCATION_MARKER,
+            path.display()
+          )
+        } else {
+          String::new()
+        }
       )),
       _ => None,
     }

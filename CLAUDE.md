@@ -6,7 +6,7 @@ software. Not a DAW: no audio engine, no plugin host, no MIDI, no GUI.
 ## Commands
 
 ```console
-cargo test --workspace                     # 966 tests (258 the GUI's), fully offline
+cargo test --workspace                     # 969 tests (258 the GUI's), fully offline
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p luthier-registry-tool -- schema > schemas/package-v1.json   # after type changes
@@ -602,7 +602,13 @@ the crate map keeps that out of `luthier-manifest`.
   covers the managed root by any spelling and a link back to it.
 - **A chosen location is never created.** `location set` needs an existing
   directory and every write checks `unavailable_locations` first: creating
-  the path of an unmounted disk fills the disk underneath. Moving libraries
+  the path of an unmounted disk fills the disk underneath. An unmounted
+  disk's mount point stays behind as an empty directory, so `set` puts
+  `LOCATION_MARKER` in the directory and one without it is refused. `set`
+  on the location already in use does not put back a marker that is gone:
+  the Home Manager module runs it at every switch, mounted or not. A
+  location from before 0.12 gets its marker from `require_locations` once
+  everything recorded below it is there (`is_in_use`). Moving libraries
   or plugins is refused while a package is installed there, since removal
   only deletes under the current roots. `rename` from the cache to the data
   directory can now cross a disk — use `fsutil::move_tree`.

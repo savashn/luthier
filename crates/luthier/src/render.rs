@@ -926,7 +926,11 @@ impl Reporter {
       }
     }
     if locations.iter().any(|l| !l.available) {
-      println!("\nA MISSING location is on a disk that is not mounted, or was deleted.");
+      println!(
+        "\nA MISSING location is on a disk that is not mounted, or was deleted, or has lost \
+         its {} file.",
+        luthier_core::layout::LOCATION_MARKER
+      );
     }
   }
 
