@@ -15,6 +15,8 @@ about.
 
 ## [Unreleased]
 
+## [0.11.0] — 2027-01-02
+
 ### Added
 
 - The desktop app's Updates page says how many updates there are before it is
@@ -693,7 +695,8 @@ The first release: everything below is new.
 - Every artifact is verified against its manifest checksum before it is
   extracted, cache hits included.
 
-[Unreleased]: https://github.com/savashn/luthier/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/savashn/luthier/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/savashn/luthier/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/savashn/luthier/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/savashn/luthier/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/savashn/luthier/compare/v0.7.0...v0.8.0
